@@ -62,10 +62,9 @@ services:
 
   # Redis (Queue & Cache)
   redis:
-    image: redis:7-alpine
+    image: redis:alpine
     restart: unless-stopped
-    mem_limit: 768m
-    command: redis-server --maxmemory 512mb --maxmemory-policy noeviction
+    mem_limit: 1g
     # Ports removed to prevent external access
     # ports:
     #   - "6379:6379"
