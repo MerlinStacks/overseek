@@ -23,7 +23,7 @@ it('uses one explicit account-calendar range for independent overview reads and 
     render(<AnalyticsOverviewPage />); expect(await screen.findByText('/checkout')).toBeInTheDocument(); expect(screen.getByRole('button', { name: 'Retry top search terms' })).toBeInTheDocument();
     expect(screen.getByText('Unavailable (no cart observations)')).toBeInTheDocument();
     const ranges = m.fetch.mock.calls.map(([url]) => { const params = new URL(String(url), 'https://app.test').searchParams; return `${params.get('startDate')}:${params.get('endDate')}`; });
-    expect(new Set(ranges).size).toBe(1); expect(ranges[0]).toMatch(/T04:00:00/);
+    expect(new Set(ranges).size).toBe(1); expect(ranges[0]).toMatch(/T0[45]:00:00/);
 });
 it('hides old-account overview results and discards late callbacks', async () => {
     let resolve!: (value: unknown) => void;

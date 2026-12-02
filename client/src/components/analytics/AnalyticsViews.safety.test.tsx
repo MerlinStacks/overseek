@@ -12,7 +12,10 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 describe('scope-safe truthful analytics views', () => {
     it('uses order-weighted AOV and draws an accessible chart rather than averaging daily means', async () => {
         m.fetch.mockImplementation(async (url: string) => response(url.includes('comparison') ? { current: 19, previous: 0 } : [{ date: '2026-10-02', aov: 100, orders: 1 }, { date: '2026-10-01', aov: 10, orders: 9 }, { date: '2026-10-03', aov: 0, orders: 0 }]));
-        render(<AOVTrendView days={30} />); expect(await screen.findByText(/Order-weighted average: \$19\.00/)).toBeInTheDocument(); expect(screen.getByRole('img')).toHaveAccessibleName(/Daily average order value/); expect(screen.getByText(/zero baseline/)).toBeInTheDocument();
+        render(<AOVTrendView days={30} />);
+        const avgLabel = await screen.findByText('Order-weighted average');
+        expect(avgLabel.closest('.metric-strip-item')).toHaveTextContent('$19.00');
+        expect(screen.getByRole('img')).toHaveAccessibleName(/Daily average order value/); expect(screen.getByText(/zero baseline/)).toBeInTheDocument();
     });
     it('keeps successful CRO sections available when another section fails and never invents no-session bounce rates', async () => {
         m.fetch.mockImplementation(async (url: string) => {
