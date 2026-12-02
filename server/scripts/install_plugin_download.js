@@ -6,8 +6,8 @@ const { createHash } = require('node:crypto');
 // together only after verified publication of a new release; no ZIP parser needed.
 const RELEASE = Object.freeze({
     version: '2.25.16',
-    zip: '5c96b1f5e7e0e8f773aabd8349d2e643c90bb45f331052d85cbc5b650e9e585a',
-    manifest: 'fec88294429be61e565a38cc20a38fe8fedb2360a11bf976129f20099f0d62c4',
+    zip: '64ccffa33c75c2c75ae671a6b4786ee06fe7785a26bc1ed20bffa73880dcde2c',
+    manifest: '17b150f1b998fe1bedc631ba92f5e03e6e1ad24a9056426e432879ecae516db8',
 });
 const ZIP = 'overseek-wc-plugin.zip';
 const MANIFEST = 'overseek-wc-plugin.manifest.json';
