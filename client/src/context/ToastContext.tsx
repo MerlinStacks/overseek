@@ -38,13 +38,22 @@ function ToastEntry({ item, onRemove }: { item: ToastItem; onRemove: (id: number
     };
 
     return (
-        <div className="animate-in slide-in-from-bottom-5 fade-in duration-300" role="alert">
+        <div
+            className="animate-in slide-in-from-bottom-5 fade-in duration-300 motion-reduce:animate-none"
+            role={item.type === 'error' ? 'alert' : 'status'}
+            aria-atomic="true"
+        >
             <div className={`${bgColors[item.type]} text-white px-4 py-3 rounded-lg shadow-lg flex items-center gap-3 min-w-[300px]`}>
                 <div className={`${iconBgColors[item.type]} rounded-full p-1`}>
                     {icons[item.type]}
                 </div>
                 <span className="font-medium text-sm flex-1">{item.message}</span>
-                <button onClick={() => onRemove(item.id)} className="text-gray-400 hover:text-white ml-2 transition-colors">
+                <button
+                    type="button"
+                    onClick={() => onRemove(item.id)}
+                    aria-label="Dismiss notification"
+                    className="text-gray-400 hover:text-white ml-2 transition-colors"
+                >
                     <X size={16} />
                 </button>
             </div>

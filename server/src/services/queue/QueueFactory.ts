@@ -91,7 +91,7 @@ export class QueueFactory {
         throw Object.assign(new Error('Queue admission deferred: reconcile backlog; existing jobs retained'), { code: 'QUEUE_BACKPRESSURE', queueName: name });
     }
 
-    static createWorker(name: string, processor: (job: any) => Promise<void>) {
+    static createWorker(name: string, processor: (job: any) => Promise<unknown>) {
         const workerStartedAt = Date.now();
         type Run = { processedOn: number | null; accountId?: string; startedAt: number; lastLockRenewedAt: number | null; lockRenewalFailures: number };
         const runs = new Map<string, Run>();
@@ -113,7 +113,7 @@ export class QueueFactory {
             // Store only bounded scalar diagnostics, never retained job payloads/tokens.
             while (runs.size > QUEUE_LIMITS.COMPLETED_JOBS_KEEP) runs.delete(runs.keys().next().value!);
             Logger.info(`Processing Job ${job.id}`, { jobId: job.id, accountId: job.data.accountId });
-            await processor(job);
+            return await processor(job);
         }, {
             connection: createWorkerConnection() as any,
             concurrency: QUEUE_LIMITS.WORKER_CONCURRENCY,

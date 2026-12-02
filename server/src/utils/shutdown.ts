@@ -17,7 +17,7 @@ export function onShutdown(callback: ShutdownCallback, phase: 'drain' | 'resourc
 }
 
 
-export function initGracefulShutdown(server: Server): void {
+export function initGracefulShutdown(server: Server | { close: () => Promise<void> }): void {
     let isShuttingDown = false;
 
     const shutdown = async (signal: string) => {
@@ -34,22 +34,33 @@ export function initGracefulShutdown(server: Server): void {
 
 
         let failed = false;
-        const httpClosed = new Promise<void>(resolve => {
-            try {
-                server.close(error => {
-                    if (error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') {
-                        failed = true;
-                        Logger.error('[Shutdown] HTTP close failed', { error });
-                    }
+        const isFastifyInstance = typeof (server as { addHook?: unknown }).addHook === 'function' && typeof server.close === 'function';
+        const httpClosed = isFastifyInstance
+            ? Promise.resolve()
+                .then(() => (server as { close: () => Promise<void> }).close())
+                .then(() => {
                     Logger.info('[Shutdown] HTTP server closed');
+                })
+                .catch((error) => {
+                    failed = true;
+                    Logger.error('[Shutdown] HTTP close failed', { error });
+                })
+            : new Promise<void>(resolve => {
+                try {
+                    (server as Server).close(error => {
+                        if (error && (error as NodeJS.ErrnoException).code !== 'ERR_SERVER_NOT_RUNNING') {
+                            failed = true;
+                            Logger.error('[Shutdown] HTTP close failed', { error });
+                        }
+                        Logger.info('[Shutdown] HTTP server closed');
+                        resolve();
+                    });
+                } catch (error) {
+                    failed = true;
+                    Logger.error('[Shutdown] HTTP close failed', { error });
                     resolve();
-                });
-            } catch (error) {
-                failed = true;
-                Logger.error('[Shutdown] HTTP close failed', { error });
-                resolve();
-            }
-        });
+                }
+            });
 
 
         for (const callback of shutdownCallbacks) {

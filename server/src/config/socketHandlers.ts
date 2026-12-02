@@ -97,18 +97,20 @@ export function setupSocketHandlers(io: Server): void {
             }
         });
 
-        // Typing indicators
+        // Typing indicators (only allowed if socket has joined the conversation room)
         on('typing:start', conversationPayload, ({ conversationId }) => {
+            if (!socket.rooms.has(`conversation:${conversationId}`)) return;
             socket.to(`conversation:${conversationId}`).emit('typing:start', { conversationId });
         });
 
         on('typing:stop', conversationPayload, ({ conversationId }) => {
+            if (!socket.rooms.has(`conversation:${conversationId}`)) return;
             socket.to(`conversation:${conversationId}`).emit('typing:stop', { conversationId });
         });
 
         // Agent draft presence (collision-avoidance while composing replies)
         on('agent:draft:start', conversationPayload.extend({ user: userSchema.extend({ id }) }), ({ conversationId, user }) => {
-            if (!conversationId || !user?.id) return;
+            if (!conversationId || !user?.id || !socket.rooms.has(`conversation:${conversationId}`)) return;
             socket.to(`conversation:${conversationId}`).emit('agent:draft:start', {
                 conversationId,
                 user: {
@@ -121,18 +123,26 @@ export function setupSocketHandlers(io: Server): void {
         });
 
         on('agent:draft:stop', conversationPayload.extend({ userId: id }), ({ conversationId, userId }) => {
-            if (!conversationId || !userId) return;
+            if (!conversationId || !userId || !socket.rooms.has(`conversation:${conversationId}`)) return;
             socket.to(`conversation:${conversationId}`).emit('agent:draft:stop', {
                 conversationId,
                 userId
             });
         });
 
-        // Document presence (Invoice Designer, etc.)
+        // Document presence (Invoice Designer, etc.) — scoped to the socket's authorized account
+        const getScopedDocKey = (docId: string): string | null => {
+            const accountId = socket.data.requestedAccountId || (Array.isArray(socket.data.accountIds) ? socket.data.accountIds[0] : undefined);
+            if (!accountId && !socket.data.isSuperAdmin) return null;
+            return accountId ? `${accountId}:${docId}` : docId;
+        };
+
         on('join:document', documentPayload.extend({ user: userSchema }), async ({ docId, user }) => {
-            await socket.join(`document:${docId}`);
+            const scopedKey = getScopedDocKey(docId);
+            if (!scopedKey) return;
+            await socket.join(`document:${scopedKey}`);
             const userInfo = {
-                userId: user.id || 'anon',
+                userId: socket.data.userId || user.id || 'anon',
                 name: user.name || 'Anonymous',
                 avatarUrl: user.avatarUrl,
                 color: user.color,
@@ -140,24 +150,28 @@ export function setupSocketHandlers(io: Server): void {
             };
 
             const { CollaborationService } = await import('../services/CollaborationService');
-            await CollaborationService.joinDocument(docId, socket.id, userInfo);
-            const presenceList = await CollaborationService.getPresence(docId);
-            io.to(`document:${docId}`).emit('presence:sync', presenceList);
+            await CollaborationService.joinDocument(scopedKey, socket.id, userInfo);
+            const presenceList = await CollaborationService.getPresence(scopedKey);
+            io.to(`document:${scopedKey}`).emit('presence:sync', presenceList);
         });
 
         on('leave:document', documentPayload, async ({ docId }) => {
-            await socket.leave(`document:${docId}`);
+            const scopedKey = getScopedDocKey(docId);
+            if (!scopedKey) return;
+            await socket.leave(`document:${scopedKey}`);
             const { CollaborationService } = await import('../services/CollaborationService');
-            await CollaborationService.leaveDocument(docId, socket.id);
-            const presenceList = await CollaborationService.getPresence(docId);
-            io.to(`document:${docId}`).emit('presence:sync', presenceList);
+            await CollaborationService.leaveDocument(scopedKey, socket.id);
+            const presenceList = await CollaborationService.getPresence(scopedKey);
+            io.to(`document:${scopedKey}`).emit('presence:sync', presenceList);
         });
 
         // Heartbeat for presence
         on('presence:heartbeat', documentPayload, async ({ docId }) => {
-            if (!docId) return;
+            const scopedKey = getScopedDocKey(docId);
+            if (!scopedKey) return;
+            if (!socket.rooms.has(`document:${scopedKey}`) && !socket.rooms.has(`document:${docId}`)) return;
             const { CollaborationService } = await import('../services/CollaborationService');
-            await CollaborationService.refreshPresence(docId, socket.id);
+            await CollaborationService.refreshPresence(scopedKey, socket.id);
         });
 
         // Cleanup on disconnect

@@ -344,7 +344,7 @@ class OverSeek_Fingerprint
         $score = 0;
         $factors = array();
 
-        $visitor_id = OverSeek_Fingerprint_Utils::get_visitor_id() ?? 'none';
+        $visitor_id = OverSeek_Fingerprint_Utils::get_visitor_id();
         $ip = OverSeek_Fingerprint_Utils::get_client_ip();
         $email_hash = !empty($email) ? OverSeek_Crypto_Utils::hash_key_fragment(strtolower($email), self::HASH_LENGTH_SHORT) : 'none';
 
@@ -357,13 +357,15 @@ class OverSeek_Fingerprint
             $factors[] = 'Elevated checkout burst from IP (5m)';
         }
 
-        $visitor_short = $this->increment_velocity_counter('visitor_short_' . OverSeek_Crypto_Utils::hash_key_fragment($visitor_id, self::HASH_LENGTH_SHORT), self::VELOCITY_WINDOW_SHORT);
-        if ($visitor_short >= 7) {
-            $score += 25;
-            $factors[] = 'High checkout burst from visitor (5m)';
-        } elseif ($visitor_short >= 4) {
-            $score += 15;
-            $factors[] = 'Elevated checkout burst from visitor (5m)';
+        if ($visitor_id !== null && $visitor_id !== '') {
+            $visitor_short = $this->increment_velocity_counter('visitor_short_' . OverSeek_Crypto_Utils::hash_key_fragment($visitor_id, self::HASH_LENGTH_SHORT), self::VELOCITY_WINDOW_SHORT);
+            if ($visitor_short >= 7) {
+                $score += 25;
+                $factors[] = 'High checkout burst from visitor (5m)';
+            } elseif ($visitor_short >= 4) {
+                $score += 15;
+                $factors[] = 'Elevated checkout burst from visitor (5m)';
+            }
         }
 
         if ($email_hash !== 'none') {

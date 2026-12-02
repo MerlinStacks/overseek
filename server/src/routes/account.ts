@@ -237,14 +237,23 @@ const accountRoutes: FastifyPluginAsync = async (fastify) => {
                 return reply.code(403).send({ error: 'Forbidden' });
             }
 
-            const targetUser = await prisma.user.findUnique({ where: { email } });
+            const allowedRoles = ['OWNER', 'ADMIN', 'STAFF', 'VIEWER'] as const;
+            const requestedRole = role || 'STAFF';
+            if (!allowedRoles.includes(requestedRole as typeof allowedRoles[number])) {
+                return reply.code(400).send({ error: 'Invalid role' });
+            }
+            if (membership.role === 'ADMIN' && (requestedRole === 'OWNER' || requestedRole === 'ADMIN')) {
+                return reply.code(403).send({ error: 'Admins cannot invite OWNER or ADMIN users' });
+            }
+
+            const targetUser = await prisma.user.findFirst({ where: { email: { equals: email.trim(), mode: 'insensitive' } } });
             if (!targetUser) return reply.code(404).send({ error: 'User not found. They must register first.' });
 
             const exists = await prisma.accountUser.findUnique({ where: { userId_accountId: { userId: targetUser.id, accountId } } });
             if (exists) return reply.code(400).send({ error: 'User already in account' });
 
             const newUser = await prisma.accountUser.create({
-                data: { accountId, userId: targetUser.id, role: (role || 'STAFF') as any },
+                data: { accountId, userId: targetUser.id, role: requestedRole as any },
                 include: { user: { select: { id: true, fullName: true, email: true, avatarUrl: true } } }
             });
 
@@ -255,7 +264,7 @@ const accountRoutes: FastifyPluginAsync = async (fastify) => {
                 AuditActions.TEAM_MEMBER_INVITED,
                 'TEAM',
                 targetUser.id,
-                { email: targetUser.email, role: role || 'STAFF' }
+                { email: targetUser.email, role: requestedRole }
             );
 
             return newUser;
@@ -272,9 +281,21 @@ const accountRoutes: FastifyPluginAsync = async (fastify) => {
             const userId = request.user!.id;
 
             const membership = await prisma.accountUser.findUnique({ where: { userId_accountId: { userId, accountId } } });
-            if (!membership || membership.role !== 'OWNER') {
-                if (userId !== targetUserId && membership?.role !== 'OWNER') {
-                    return reply.code(403).send({ error: 'Forbidden' });
+            if (!membership) {
+                return reply.code(403).send({ error: 'Forbidden' });
+            }
+            if (membership.role !== 'OWNER' && userId !== targetUserId) {
+                return reply.code(403).send({ error: 'Forbidden' });
+            }
+
+            const targetMembership = await prisma.accountUser.findUnique({ where: { userId_accountId: { userId: targetUserId, accountId } } });
+            if (!targetMembership) {
+                return reply.code(404).send({ error: 'User not found in account' });
+            }
+            if (targetMembership.role === 'OWNER') {
+                const ownerCount = await prisma.accountUser.count({ where: { accountId, role: 'OWNER' } });
+                if (ownerCount <= 1) {
+                    return reply.code(400).send({ error: 'Cannot remove the last owner of an account' });
                 }
             }
 

@@ -3,14 +3,12 @@ import { Image as ImageIcon } from 'lucide-react';
 import {
     formatInvoiceCurrency,
     mergeInvoiceSettings,
-    resolveInvoiceTemplateString
-} from '../../../../packages/overseek-core/src/invoiceRenderModel';
-import { getInvoiceItemMeta } from '../../../../packages/overseek-core/src/invoiceItemUtils';
-import {
+    resolveInvoiceTemplateString,
+    getInvoiceItemMeta,
     getInvoiceLineDisplayTotal,
     getInvoiceLineDisplayUnitPrice,
     shouldDisplayInvoicePricesIncludingTax,
-} from '../../../../packages/overseek-core/src/invoiceTaxUtils';
+} from '@overseek/core';
 import { Responsive, WidthProvider } from 'react-grid-layout/legacy';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';

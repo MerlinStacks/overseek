@@ -246,6 +246,11 @@ function PushNotificationBootstrap() {
     return null;
 }
 
+function RouteErrorBoundary({ children }: { children: React.ReactNode }) {
+    const location = useLocation();
+    return <ErrorBoundary resetKey={location.pathname}>{children}</ErrorBoundary>;
+}
+
 function App() {
     return (
         <ErrorBoundary>
@@ -276,7 +281,7 @@ function App() {
                                             <Route path={ROUTE_PATHS.setup} element={<SetupWizard />} />
 
                                             {/* Super Admin Routes */}
-                                            <Route element={<SuperAdminGuard><AdminLayout><ErrorBoundary><Outlet /></ErrorBoundary></AdminLayout></SuperAdminGuard>}>
+                                            <Route element={<SuperAdminGuard><AdminLayout><RouteErrorBoundary><Outlet /></RouteErrorBoundary></AdminLayout></SuperAdminGuard>}>
                                                 <Route path={ROUTE_PATHS.admin} element={<AdminDashboard />} />
                                                 <Route path={ROUTE_PATHS.adminAccounts} element={<AdminAccountsPage />} />
                                                 <Route path={ROUTE_PATHS.adminLogs} element={<AdminLogsPage />} />
@@ -288,7 +293,7 @@ function App() {
                                                 <Route path={ROUTE_PATHS.adminBackups} element={<AdminBackupsPage />} />
                                             </Route>
 
-                                            <Route element={<DashboardLayout><ErrorBoundary><Outlet /></ErrorBoundary></DashboardLayout>}>
+                                            <Route element={<DashboardLayout><RouteErrorBoundary><Outlet /></RouteErrorBoundary></DashboardLayout>}>
                                                 <Route path={ROUTE_PATHS.dashboard} element={<AccountGuard><DashboardPage /></AccountGuard>} />
                                                 <Route path={ROUTE_PATHS.orders} element={<AccountGuard><OrdersPage /></AccountGuard>} />
                                                 <Route path={ROUTE_PATTERNS.orderDetails} element={<AccountGuard><OrderDetailPage /></AccountGuard>} />
@@ -321,6 +326,7 @@ function App() {
                                                 <Route path={ROUTE_PATHS.blockedContacts} element={<Navigate to={`${ROUTE_PATHS.contacts}?status=BLOCKED`} replace />} />
                                                 <Route path={ROUTE_PATHS.flows} element={<AccountGuard><FeatureGuard featureKey="EMAIL"><FlowsPage /></FeatureGuard></AccountGuard>} />
                                                 <Route path={ROUTE_PATHS.inbox} element={<AccountGuard><InboxPage /></AccountGuard>} />
+                                                <Route path={`${ROUTE_PATHS.inbox}/:id`} element={<AccountGuard><InboxPage /></AccountGuard>} />
                                                 <Route path={ROUTE_PATHS.live} element={<AccountGuard><LiveAnalyticsPage /></AccountGuard>} />
                                                 <Route path={ROUTE_PATHS.analytics} element={<AccountGuard><AnalyticsOverviewPage /></AccountGuard>} />
                                                 <Route path={ROUTE_PATHS.analyticsRevenue} element={<AccountGuard><RevenuePage /></AccountGuard>} />
@@ -348,9 +354,9 @@ function App() {
                                         {/* Mobile PWA Routes */}
                                         <Route element={<ProtectedRoute />}>
                                             {/* Full-screen chat route - outside MobileLayout to avoid nav interference */}
-                                            <Route path={ROUTE_PATTERNS.mobileChat} element={<AccountGuard><MobileChat /></AccountGuard>} />
+                                            <Route path={ROUTE_PATTERNS.mobileChat} element={<AccountGuard><RouteErrorBoundary><MobileChat /></RouteErrorBoundary></AccountGuard>} />
 
-                                            <Route element={<MobileLayout><ErrorBoundary><Outlet /></ErrorBoundary></MobileLayout>}>
+                                            <Route element={<MobileLayout><RouteErrorBoundary><Outlet /></RouteErrorBoundary></MobileLayout>}>
                                                 <Route path={ROUTE_PATHS.mobileDashboard} element={<AccountGuard><MobileDashboard /></AccountGuard>} />
                                                 <Route path={ROUTE_PATHS.mobileOrders} element={<AccountGuard><MobileOrders /></AccountGuard>} />
                                                 <Route path={ROUTE_PATTERNS.mobileOrderDetails} element={<AccountGuard><MobileOrderDetail /></AccountGuard>} />

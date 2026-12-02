@@ -513,6 +513,7 @@ describe('FeedMappingService channel data and health', () => {
         mockPrisma.wooProduct.findMany.mockResolvedValue([{ ...base(1), name: 'Product\u0000 One\u000B' }]);
         const xml = await FeedMappingService.getFeedExportXml('account-1', 'google');
         expect(xml).toContain('<g:title>Product One</g:title>');
+        // eslint-disable-next-line no-control-regex
         expect(xml).not.toMatch(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/);
     });
 

@@ -5,6 +5,8 @@ services:
     # PostgreSQL major versions are NOT compatible — you cannot use a pg17
     # image to read data created by pg16 (or vice versa) without a migration.
     image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    mem_limit: 2g
     env_file:
       - stack.env
     environment:
@@ -33,6 +35,8 @@ services:
   # Do NOT downgrade to 8.x without also changing the client library in server/package.json
   elasticsearch:
     image: docker.elastic.co/elasticsearch/elasticsearch:9.2.4
+    restart: unless-stopped
+    mem_limit: 1g
     environment:
       - discovery.type=single-node
       - "ES_JAVA_OPTS=-Xms${ES_HEAP_MIN:-256m} -Xmx${ES_HEAP_MAX:-512m}"
@@ -58,7 +62,10 @@ services:
 
   # Redis (Queue & Cache)
   redis:
-    image: redis:alpine
+    image: redis:7-alpine
+    restart: unless-stopped
+    mem_limit: 768m
+    command: redis-server --maxmemory 512mb --maxmemory-policy noeviction
     # Ports removed to prevent external access
     # ports:
     #   - "6379:6379"
@@ -80,6 +87,7 @@ services:
   # For local builds: docker-compose.override.yml restores build: directives
   api:
     image: ${OVERSEEK_API_IMAGE:-ghcr.io/merlinstacks/overseek-api:latest}
+    restart: unless-stopped
     # Longer than the application's two-minute drain deadline.
     stop_grace_period: 150s
     ports:
@@ -136,6 +144,8 @@ services:
   # Image built and pushed by GitHub Actions (.github/workflows/deploy.yml)
   web:
     image: ${OVERSEEK_WEB_IMAGE:-ghcr.io/merlinstacks/overseek-web:latest}
+    restart: unless-stopped
+    mem_limit: 256m
     ports:
       - "5173:80" # External 5173 -> Internal Nginx 80
     depends_on:

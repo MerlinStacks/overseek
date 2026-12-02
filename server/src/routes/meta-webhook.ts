@@ -4,6 +4,7 @@
  */
 
 import { FastifyPluginAsync } from 'fastify';
+import crypto from 'crypto';
 import { Logger } from '../utils/logger';
 import { MetaMessagingService } from '../services/messaging/MetaMessagingService';
 import { prisma } from '../utils/prisma';
@@ -38,7 +39,13 @@ const metaWebhookRoutes: FastifyPluginAsync = async (fastify) => {
         const expectedToken = (credentials?.credentials as any)?.webhookVerifyToken
             || process.env.META_WEBHOOK_VERIFY_TOKEN;
 
-        if (mode === 'subscribe' && token && expectedToken && challenge !== undefined && token === expectedToken) {
+        const tokensMatch = typeof token === 'string' && typeof expectedToken === 'string' && (() => {
+            const a = Buffer.from(token, 'utf8');
+            const b = Buffer.from(expectedToken, 'utf8');
+            return a.length === b.length && crypto.timingSafeEqual(a, b);
+        })();
+
+        if (mode === 'subscribe' && tokensMatch && challenge !== undefined) {
             Logger.info('[Meta Webhook] Verification successful');
             return reply.code(200).send(challenge);
         }

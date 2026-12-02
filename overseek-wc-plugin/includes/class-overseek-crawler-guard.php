@@ -317,6 +317,28 @@ class OverSeek_Crawler_Guard
 
         if (!empty($custom_html)) {
             // Replace template placeholders
+            $safe_template = wp_kses(
+                $custom_html,
+                array(
+                    'html'   => array('lang' => true),
+                    'head'   => array(),
+                    'meta'   => array('charset' => true, 'name' => true, 'content' => true),
+                    'title'  => array(),
+                    'style'  => array(),
+                    'body'   => array('class' => true, 'style' => true),
+                    'main'   => array('class' => true, 'style' => true),
+                    'div'    => array('class' => true, 'style' => true),
+                    'h1'     => array('class' => true, 'style' => true),
+                    'h2'     => array('class' => true, 'style' => true),
+                    'h3'     => array('class' => true, 'style' => true),
+                    'p'      => array('class' => true, 'style' => true),
+                    'span'   => array('class' => true, 'style' => true),
+                    'strong' => array(),
+                    'em'     => array(),
+                    'br'     => array(),
+                    'a'      => array('href' => true, 'rel' => true, 'class' => true, 'style' => true),
+                )
+            );
             $html = str_replace(
                 array('{{site_name}}', '{{contact_email}}', '{{crawler_name}}'),
                 array(
@@ -324,9 +346,9 @@ class OverSeek_Crawler_Guard
                     esc_html(get_option('admin_email', '')),
                     esc_html($matched_pattern),
                 ),
-                $custom_html
+                $safe_template
             );
-            echo $html; // phpcs:ignore WordPress.Security.EscapeOutput -- admin-authored template
+            echo $html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- sanitized via wp_kses above
         } else {
             // Default block page
             $site_name = esc_html(get_bloginfo('name'));
@@ -373,13 +395,20 @@ HTML;
         set_transient($this->transient_key . self::ATTEMPT_SUFFIX, time(), DAY_IN_SECONDS);
         $url = $this->api_url . '/api/crawlers/blocked-agents';
 
-        $response = wp_remote_get($url, array(
+        $headers = array(
+            'Accept'           => 'application/json',
+            'X-Account-ID'     => $this->account_id,
+            'X-Plugin-Version' => defined('OVERSEEK_WC_VERSION') ? OVERSEEK_WC_VERSION : 'unknown',
+        );
+        $auth_token = trim((string) get_option('overseek_webhook_auth_token', ''));
+        if ($auth_token !== '') {
+            $headers['Authorization'] = 'Bearer ' . $auth_token;
+        }
+
+        $http_get = function_exists('wp_safe_remote_get') ? 'wp_safe_remote_get' : 'wp_remote_get';
+        $response = $http_get($url, array(
             'timeout' => 10,
-            'headers' => array(
-                'Accept'           => 'application/json',
-                'X-Account-ID'     => $this->account_id,
-                'X-Plugin-Version' => defined('OVERSEEK_WC_VERSION') ? OVERSEEK_WC_VERSION : 'unknown',
-            ),
+            'headers' => $headers,
         ));
 
         if (is_wp_error($response)) {
@@ -403,10 +432,11 @@ HTML;
 
         $raw_patterns = isset($data['patterns']) && is_array($data['patterns']) ? $data['patterns'] : array();
         $patterns = $this->normalize_patterns($raw_patterns);
+        $raw_block_html = isset($data['blockPageHtml']) && is_string($data['blockPageHtml']) ? substr($data['blockPageHtml'], 0, 20000) : '';
 
         $cache_data = array(
             'patterns'      => $patterns,
-            'blockPageHtml' => isset($data['blockPageHtml']) ? $data['blockPageHtml'] : '',
+            'blockPageHtml' => $raw_block_html,
             'fetchedAt'     => time(),
         );
 

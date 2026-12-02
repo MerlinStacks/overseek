@@ -8,15 +8,27 @@ dist
 **/dist
 .next
 
-# Environment files
+# Environment & secret files
 .env
 **/.env
+.env.*
+**/.env.*
+stack.env
+*.pem
+*.key
+*.crt
+secrets/
+credentials/
 
-# Logs and uploads
+# Logs, private uploads, GeoIP data, and stray artifacts
 logs
 **/logs
 uploads
 **/uploads
+server/private-uploads
+server/data
+*.mmdb
+artifacts/
 # Only the immutable plugin download pair may enter the context, never user uploads.
 !server/uploads
 server/uploads/**

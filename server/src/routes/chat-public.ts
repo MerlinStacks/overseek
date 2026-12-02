@@ -9,9 +9,18 @@
  */
 
 import { FastifyPluginAsync } from 'fastify';
+import crypto from 'crypto';
 import { prisma } from '../utils/prisma';
 import { ChatService } from '../services/ChatService';
 import { Logger } from '../utils/logger';
+
+function isValidVisitorTokenMatch(stored: string | null | undefined, provided: unknown): boolean {
+    if (typeof stored !== 'string' || stored.length === 0) return false;
+    if (typeof provided !== 'string' || provided.length === 0) return false;
+    const storedBuf = Buffer.from(stored, 'utf8');
+    const providedBuf = Buffer.from(provided, 'utf8');
+    return storedBuf.length === providedBuf.length && crypto.timingSafeEqual(storedBuf, providedBuf);
+}
 
 function toPublicMessage(message: any) {
     return {
@@ -49,13 +58,16 @@ export const createPublicChatRoutes = (chatService: ChatService): FastifyPluginA
             try {
                 const { accountId, visitorToken, name, email } = request.body as any;
 
-                if (!accountId || !visitorToken) {
+                if (
+                    typeof accountId !== 'string' || !accountId.trim() ||
+                    typeof visitorToken !== 'string' || visitorToken.trim().length < 8
+                ) {
                     return reply.code(400).send({ error: 'Missing accountId or visitorToken' });
                 }
 
                 // Check for existing open conversation
                 let conversation = await prisma.conversation.findFirst({
-                    where: { accountId, visitorToken, status: 'OPEN' },
+                    where: { accountId, visitorToken, status: 'OPEN', channel: 'CHAT' },
                     include: {
                         messages: { orderBy: { createdAt: 'asc' } },
                         assignee: { select: { id: true, fullName: true, avatarUrl: true } }
@@ -66,9 +78,9 @@ export const createPublicChatRoutes = (chatService: ChatService): FastifyPluginA
                 if (!conversation) {
                     // Try to find existing WooCommerce customer by email
                     let wooCustomerId: string | undefined;
-                    if (email) {
+                    if (typeof email === 'string' && email.trim()) {
                         const customer = await prisma.wooCustomer.findFirst({
-                            where: { accountId, email: email.toLowerCase() }
+                            where: { accountId, email: email.trim().toLowerCase() }
                         });
                         if (customer) {
                             wooCustomerId = customer.id;
@@ -87,8 +99,8 @@ export const createPublicChatRoutes = (chatService: ChatService): FastifyPluginA
                             status: 'OPEN',
                             channel: 'CHAT',
                             wooCustomerId,
-                            guestEmail: wooCustomerId ? undefined : email || undefined,
-                            guestName: wooCustomerId ? undefined : name || undefined
+                            guestEmail: wooCustomerId ? undefined : (typeof email === 'string' ? email.trim() : undefined) || undefined,
+                            guestName: wooCustomerId ? undefined : (typeof name === 'string' ? name.trim() : undefined) || undefined
                         },
                         include: {
                             messages: true,
@@ -103,9 +115,9 @@ export const createPublicChatRoutes = (chatService: ChatService): FastifyPluginA
                     });
                 } else {
                     // Existing conversation - try to link customer if not already linked and email provided
-                    if (!conversation.wooCustomerId && email) {
+                    if (!conversation.wooCustomerId && typeof email === 'string' && email.trim()) {
                         const customer = await prisma.wooCustomer.findFirst({
-                            where: { accountId, email: email.toLowerCase() }
+                            where: { accountId, email: email.trim().toLowerCase() }
                         });
                         if (customer) {
                             conversation = await prisma.conversation.update({
@@ -159,7 +171,11 @@ export const createPublicChatRoutes = (chatService: ChatService): FastifyPluginA
                 }
 
                 const conversation = await prisma.conversation.findUnique({ where: { id: conversationId } });
-                if (!conversation || conversation.visitorToken !== visitorToken) {
+                if (
+                    !conversation ||
+                    conversation.channel !== 'CHAT' ||
+                    !isValidVisitorTokenMatch(conversation.visitorToken, visitorToken)
+                ) {
                     return reply.code(403).send({ error: 'Unauthorized access to conversation' });
                 }
 
@@ -178,7 +194,11 @@ export const createPublicChatRoutes = (chatService: ChatService): FastifyPluginA
                 const conversationId = request.params.id;
 
                 const conversation = await prisma.conversation.findUnique({ where: { id: conversationId } });
-                if (!conversation || conversation.visitorToken !== query.visitorToken) {
+                if (
+                    !conversation ||
+                    conversation.channel !== 'CHAT' ||
+                    !isValidVisitorTokenMatch(conversation.visitorToken, query.visitorToken)
+                ) {
                     return reply.code(403).send({ error: 'Unauthorized' });
                 }
 

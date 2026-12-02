@@ -101,7 +101,9 @@ function extractBearerToken(headers: Record<string, unknown>): string {
 }
 
 function hashSafeEquals(a: string, b: string): boolean {
-    return a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+    const aBuf = Buffer.from(a, 'utf8');
+    const bBuf = Buffer.from(b, 'utf8');
+    return aBuf.length === bBuf.length && crypto.timingSafeEqual(aBuf, bBuf);
 }
 
 async function authenticateArtworkEvent(accountId: string, bearerToken: string): Promise<boolean> {

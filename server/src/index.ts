@@ -133,21 +133,24 @@ async function start() {
     await fastify.listen({ port: Number(port), host: '0.0.0.0' });
     Logger.info(`[Server] Fastify listening on http://0.0.0.0:${port}`);
 
-    // Print human-readable startup banner to console
-    const networkAddress = getNetworkAddress();
-    console.log('');
-    console.log('  ╔══════════════════════════════════════════════╗');
-    console.log('  ║           OverSeek API Server Ready          ║');
-    console.log('  ╠══════════════════════════════════════════════╣');
-    console.log(`  ║  Local:    http://localhost:${port}             ║`);
-    if (networkAddress) {
-      console.log(`  ║  Network:  http://${networkAddress}:${port}`.padEnd(49) + '║');
+    // Print human-readable startup banner in non-production environments only
+    // (stdout in production is reserved for structured Pino JSON logs)
+    if (process.env.NODE_ENV !== 'production') {
+      const networkAddress = getNetworkAddress();
+      console.log('');
+      console.log('  ╔══════════════════════════════════════════════╗');
+      console.log('  ║           OverSeek API Server Ready          ║');
+      console.log('  ╠══════════════════════════════════════════════╣');
+      console.log(`  ║  Local:    http://localhost:${port}             ║`);
+      if (networkAddress) {
+        console.log(`  ║  Network:  http://${networkAddress}:${port}`.padEnd(49) + '║');
+      }
+      console.log('  ╚══════════════════════════════════════════════╝');
+      console.log('');
     }
-    console.log('  ╚══════════════════════════════════════════════╝');
-    console.log('');
 
-    // Initialize graceful shutdown after server starts
-    initGracefulShutdown(fastify.server);
+    // Initialize graceful shutdown after server starts so Fastify onClose hooks run
+    initGracefulShutdown(fastify);
   } catch (error) {
     Logger.error('[CRITICAL] Failed to start server', { error });
     process.exit(1);

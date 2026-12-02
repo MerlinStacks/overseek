@@ -4,13 +4,12 @@ import {
     formatInvoiceCurrency,
     mergeInvoiceSettings,
     resolveInvoiceTemplateString,
-} from '../../../packages/overseek-core/src/invoiceRenderModel';
-import { getInvoiceItemMeta, getOrderGiftWrappingMeta } from '../../../packages/overseek-core/src/invoiceItemUtils';
-import {
+    getInvoiceItemMeta,
+    getOrderGiftWrappingMeta,
     getInvoiceLineDisplayTotal,
     getInvoiceLineDisplayUnitPrice,
     shouldDisplayInvoicePricesIncludingTax,
-} from '../../../packages/overseek-core/src/invoiceTaxUtils';
+} from '@overseek/core';
 
 /**
  * Legacy fallback invoice renderer.

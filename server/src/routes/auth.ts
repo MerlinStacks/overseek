@@ -4,7 +4,7 @@
  */
 
 import { FastifyPluginAsync } from 'fastify';
-import { hashPassword, comparePassword } from '../utils/auth';
+import { hashPassword, comparePassword, needsRehash } from '../utils/auth';
 import { requireAuthFastify } from '../middleware/auth';
 import { SecurityService } from '../services/SecurityService';
 import { platformEmailService } from '../services/PlatformEmailService';
@@ -18,6 +18,18 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { redisClient } from '../utils/redis';
 import { getPublicUploadsDir } from '../utils/uploadPaths';
+
+function stripSensitiveUserFields<T extends Record<string, any>>(user: T) {
+    const {
+        passwordHash: _passwordHash,
+        twoFactorSecret: _twoFactorSecret,
+        twoFactorBackupCodes: _twoFactorBackupCodes,
+        resetToken: _resetToken,
+        resetTokenExpiry: _resetTokenExpiry,
+        ...safeUser
+    } = user;
+    return safeUser;
+}
 
 // Schemas
 const registerSchema = z.object({
@@ -268,7 +280,8 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
             if (!parsed.success) {
                 return reply.code(400).send({ error: parsed.error.issues[0].message });
             }
-            const { email, password, fullName } = parsed.data;
+            const { email: rawEmail, password, fullName } = parsed.data;
+            const email = rawEmail.trim().toLowerCase();
 
             // Check if this is the first user (superadmin bootstrap - always allowed)
             const userCount = await prisma.user.count();
@@ -286,7 +299,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
                 }
             }
 
-            const existingUser = await prisma.user.findUnique({ where: { email } });
+            const existingUser = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } });
             if (existingUser) return reply.code(400).send({ error: 'User already exists' });
 
             const passwordHash = await hashPassword(password);
@@ -323,14 +336,15 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
             if (!parsed.success) {
                 return reply.code(400).send({ error: parsed.error.issues[0].message });
             }
-            const { email, password, token: twoFactorToken } = parsed.data;
+            const { email: rawEmail, password, token: twoFactorToken } = parsed.data;
+            const email = rawEmail.trim();
 
             // Check if this login identity or the source IP is currently rate limited.
             if (!(await isLoginAllowed(ip, email))) {
                 return reply.code(429).send({ error: 'Too many login attempts, please try again later.' });
             }
 
-            const user = await prisma.user.findUnique({ where: { email } });
+            const user = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } });
             if (!user) {
                 // Increment failed attempt counter - only on actual failed login
                 await incrementFailedLogin(ip, email);
@@ -342,6 +356,13 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
                 // Increment failed attempt counter - only on actual failed login
                 await incrementFailedLogin(ip, email);
                 return reply.code(401).send({ error: 'Invalid credentials' });
+            }
+
+            // Transparently upgrade legacy bcrypt hashes to Argon2id on successful login
+            if (needsRehash(user.passwordHash)) {
+                hashPassword(password)
+                    .then((upgradedHash) => prisma.user.update({ where: { id: user.id }, data: { passwordHash: upgradedHash } }))
+                    .catch((rehashErr) => Logger.warn('Failed to rehash legacy password', { userId: user.id, error: rehashErr }));
             }
 
             // 2FA Check (successful password, check 2FA if enabled)
@@ -356,7 +377,8 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
                     return reply.code(401).send({ error: 'Invalid 2FA configuration' });
                 }
 
-                const isTokenValid = SecurityService.verifyTwoFactorToken(twoFactorToken, user.twoFactorSecret);
+                const isTokenValid = SecurityService.verifyTwoFactorToken(twoFactorToken, user.twoFactorSecret)
+                    || await SecurityService.redeemBackupCode(user.id, twoFactorToken, user.twoFactorBackupCodes);
                 if (!isTokenValid) {
                     // Increment failed attempt counter for bad 2FA
                     await incrementFailedLogin(ip, email);
@@ -387,7 +409,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
                 include: { accounts: true }
             });
             if (!user) return reply.code(404).send({ error: 'User not found' });
-            const { passwordHash: _passwordHash, ...safeUser } = user;
+            const safeUser = stripSensitiveUserFields(user);
 
             // If valid account context, resolve permissions
             const accountId = request.accountId;
@@ -425,8 +447,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
                 where: { id: userId },
                 data
             });
-            const { passwordHash: _passwordHash, ...safeUser } = updatedUser;
-            return safeUser;
+            return stripSensitiveUserFields(updatedUser);
         } catch (error) {
             Logger.error('Update profile error', { error });
             return reply.code(500).send({ error: 'Failed to update profile' });
@@ -473,10 +494,17 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
     // FORGOT PASSWORD
     fastify.post('/forgot-password', async (request, reply) => {
         try {
-            const { email } = request.body as { email?: string };
-            if (!email) return reply.code(400).send({ error: 'Email is required' });
+            const { email: rawEmail } = (request.body || {}) as { email?: string };
+            if (!rawEmail || typeof rawEmail !== 'string' || !rawEmail.trim()) {
+                return reply.code(400).send({ error: 'Email is required' });
+            }
+            const email = rawEmail.trim();
 
-            const user = await prisma.user.findUnique({ where: { email } });
+            const user = (await prisma.user.findUnique({ where: { email } }))
+                || (await prisma.user.findUnique({ where: { email: email.toLowerCase() } }))
+                || (typeof prisma.user.findFirst === 'function'
+                    ? await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } })
+                    : null);
             if (!user) {
                 return { message: 'If an account exists, a reset link has been sent.' };
             }
@@ -498,7 +526,7 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
             const resetLink = `${process.env.CLIENT_URL || 'http://localhost:5173'}/reset-password?token=${resetToken}`;
 
             const sent = await platformEmailService.sendPlatformEmail(
-                email, 'Password Reset Request',
+                user.email, 'Password Reset Request',
                 `<p>You requested a password reset. Click <a href="${resetLink}">here</a> to reset your password.</p>`,
                 { textContent: `You requested a password reset. Reset your password: ${resetLink}` }
             );
@@ -534,9 +562,16 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
             }
 
             const passwordHash = await hashPassword(newPassword);
-            await prisma.user.update({
-                where: { id: user.id },
-                data: { passwordHash, resetToken: null, resetTokenExpiry: null }
+            await prisma.$transaction(async (tx) => {
+                await tx.user.update({
+                    where: { id: user.id },
+                    data: { passwordHash, resetToken: null, resetTokenExpiry: null }
+                });
+                // Revoke all active refresh tokens so stolen sessions cannot persist after password reset
+                await tx.refreshToken.updateMany({
+                    where: { userId: user.id, revokedAt: null },
+                    data: { revokedAt: new Date() }
+                });
             });
 
             return { message: 'Password has been reset successfully' };
@@ -613,10 +648,21 @@ const authRoutes: FastifyPluginAsync = async (fastify) => {
     // 2FA VERIFY & ENABLE
     fastify.post('/2fa/verify', { preHandler: requireAuthFastify }, async (request, reply) => {
         try {
-            const { token, secret } = request.body as { token: string; secret: string };
-            const isValid = SecurityService.verifyTwoFactorToken(token, secret);
+            const { token, secret } = (request.body || {}) as { token?: string; secret?: string };
+            if (!token || typeof token !== 'string' || !secret || typeof secret !== 'string' || secret.trim().length < 16) {
+                return reply.code(400).send({ error: 'Valid 2FA token and secret are required' });
+            }
+            const existing = await prisma.user.findUnique({
+                where: { id: request.user!.id },
+                select: { isTwoFactorEnabled: true }
+            });
+            if (!existing) return reply.code(404).send({ error: 'User not found' });
+            if (existing.isTwoFactorEnabled) {
+                return reply.code(409).send({ error: 'Two-factor authentication is already enabled' });
+            }
+            const isValid = SecurityService.verifyTwoFactorToken(token.trim(), secret.trim());
             if (!isValid) return reply.code(400).send({ error: 'Invalid token' });
-            const backupCodes = await SecurityService.enableTwoFactor(request.user!.id, secret);
+            const backupCodes = await SecurityService.enableTwoFactor(request.user!.id, secret.trim());
             return { message: '2FA enabled successfully', backupCodes };
         } catch (error) {
             Logger.error('2FA verify error', { error });

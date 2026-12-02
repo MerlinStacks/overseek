@@ -4,8 +4,17 @@ import { requireAuthFastify } from '../middleware/auth';
 import { PermissionService } from '../services/PermissionService';
 import { z } from 'zod';
 const id = z.string().trim().min(1).max(200);
-const roleSchema = z.object({ name: z.string().trim().min(1).max(100), permissions: z.record(z.string().regex(/^(\*|[a-z][a-z0-9_]{0,79})$/).refine(key => !['constructor', 'prototype', '__proto__'].includes(key)), z.boolean()).refine(map => Object.keys(map).length <= 100) }).strict();
+const roleSchema = z.object({ name: z.string().trim().min(1).max(100), permissions: z.record(z.string().regex(/^[a-z][a-z0-9_]{0,79}$/).refine(key => !['constructor', 'prototype', '__proto__'].includes(key)), z.boolean()).refine(map => Object.keys(map).length <= 100) }).strict();
 const assignSchema = z.object({ targetUserId: id, roleId: id.nullable() }).strict();
+
+async function callerHoldsAllGrantedPermissions(userId: string, accountId: string, permissions: Record<string, boolean>): Promise<boolean> {
+    const grantedKeys = Object.entries(permissions).filter(([, allowed]) => allowed).map(([key]) => key);
+    if (grantedKeys.length === 0) return true;
+    const callerPerms = await PermissionService.resolvePermissions(userId, accountId);
+    if (callerPerms['*']) return true;
+    return grantedKeys.every(key => callerPerms[key] === true);
+}
+
 const rolesRoutes: FastifyPluginAsync = async fastify => {
     fastify.addHook('preHandler', requireAuthFastify);
     fastify.addHook('preHandler', async (request, reply) => {
@@ -15,6 +24,9 @@ const rolesRoutes: FastifyPluginAsync = async fastify => {
     fastify.get('/', async request => prisma.accountRole.findMany({ where: { accountId: request.accountId }, orderBy: { name: 'asc' }, take: 500, include: { _count: { select: { users: true } } } }));
     fastify.post('/', async (request, reply) => {
         const parsed = roleSchema.safeParse(request.body); if (!parsed.success) return reply.code(400).send({ error: 'Invalid role name or permission map' });
+        if (!await callerHoldsAllGrantedPermissions(request.user!.id, request.accountId!, parsed.data.permissions)) {
+            return reply.code(403).send({ error: 'Cannot grant permissions you do not hold' });
+        }
         try { return await prisma.accountRole.create({ data: { accountId: request.accountId!, ...parsed.data } }); }
         catch (error) { return reply.code((error as { code?: string }).code === 'P2002' ? 409 : 500).send({ error: 'Could not create role' }); }
     });
@@ -22,6 +34,9 @@ const rolesRoutes: FastifyPluginAsync = async fastify => {
         const roleId = id.safeParse(request.params.roleId); if (!roleId.success) return reply.code(400).send({ error: 'Invalid role ID' });
         const body = method === 'PUT' ? roleSchema.safeParse(request.body) : null;
         if (body && !body.success) return reply.code(400).send({ error: 'Invalid role' });
+        if (body?.success && !await callerHoldsAllGrantedPermissions(request.user!.id, request.accountId!, body.data.permissions)) {
+            return reply.code(403).send({ error: 'Cannot grant permissions you do not hold' });
+        }
         const accountId = request.accountId!;
         try {
             const result = await prisma.$transaction(async tx => {

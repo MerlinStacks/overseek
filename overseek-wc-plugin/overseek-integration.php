@@ -26,13 +26,15 @@ if (!defined('ABSPATH')) {
 	exit;
 }
 
-// Register updates even when WooCommerce is inactive.
-require_once __DIR__ . '/includes/plugin-update-checker/plugin-update-checker.php';
-\YahnisElsts\PluginUpdateChecker\v5\PucFactory::buildUpdateChecker(
-	'https://sldevs.com.au/updates/overseek-wc-plugin/info.json',
-	__FILE__,
-	'overseek-wc-plugin'
-);
+// Register updates even when WooCommerce is inactive, but only in admin/cron/CLI contexts.
+if (is_admin() || (function_exists('wp_doing_cron') && wp_doing_cron()) || (defined('WP_CLI') && WP_CLI)) {
+	require_once __DIR__ . '/includes/plugin-update-checker/plugin-update-checker.php';
+	\YahnisElsts\PluginUpdateChecker\v5\PucFactory::buildUpdateChecker(
+		'https://sldevs.com.au/updates/overseek-wc-plugin/info.json',
+		__FILE__,
+		'overseek-wc-plugin'
+	);
+}
 
 // Define plugin constants.
 define('OVERSEEK_WC_VERSION', '2.25.16');

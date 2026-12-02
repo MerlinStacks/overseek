@@ -10,7 +10,7 @@ import { generateInvoicePDF } from '../utils/InvoiceGenerator';
 import {
     DEFAULT_INVOICE_TEMPLATE_SETTINGS,
     mergeInvoiceSettings
-} from '../../../packages/overseek-core/src/invoiceRenderModel';
+} from '@overseek/core';
 import { DesignerSidebar } from './DesignerSidebar';
 import { DesignerCanvas } from './DesignerCanvas';
 import { DesignerProperties } from './DesignerProperties';

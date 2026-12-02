@@ -22,12 +22,14 @@ it('keeps the context and all methods stable through toast additions and expiry'
         initial.error('Failed');
         initial.info('Notice');
     });
-    expect(screen.getAllByRole('alert')).toHaveLength(3);
+    expect(screen.getAllByRole('alert')).toHaveLength(1);
+    expect(screen.getAllByRole('status')).toHaveLength(2);
     expect(values).toHaveLength(1);
     rerender(tree());
     expect(values[values.length - 1]).toBe(initial);
     act(() => vi.advanceTimersByTime(4000));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
     rerender(tree());
     expect(values[values.length - 1]).toBe(initial);
 });

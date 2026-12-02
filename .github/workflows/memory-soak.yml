@@ -33,7 +33,12 @@ jobs:
       - name: Ensure proxy network exists
         run: docker network create proxy-net || true
 
+      - name: Build API image from PR checkout
+        run: docker build -f server/Dockerfile -t overseek-api:ci .
+
       - name: Start API stack
+        env:
+          OVERSEEK_API_IMAGE: overseek-api:ci
         run: docker compose up -d postgres redis elasticsearch api
 
       - name: Wait for API liveness

@@ -11,7 +11,7 @@
         "resolveJsonModule": true,
         "moduleResolution": "bundler",
         "declaration": false,
-        "noEmitOnError": false
+        "noEmitOnError": true
     },
     "include": [
         "src"

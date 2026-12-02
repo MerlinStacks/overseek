@@ -269,27 +269,23 @@ self.addEventListener('push', (event) => {
         self.registration.showNotification(data.title || 'OverSeek', options)
             .then(() => {
                 console.log('[SW] Notification displayed successfully');
-                // Auto-dismiss after 10 minutes. The promise is included in waitUntil
-                // so the SW knows there is pending work — browsers may still reclaim
-                // the SW before the timer fires (this is best-effort).
-                return new Promise((resolve) => {
-                    setTimeout(async () => {
-                        try {
-                            const notifications = await self.registration.getNotifications({ tag });
-                            notifications.forEach(n => n.close());
-                            console.log('[SW] Auto-dismissed notification:', tag);
-                        } catch (e) {
-                            /* Auto-dismiss failed - best effort, ignore */
-                        } finally {
-                            resolve();
-                        }
-                    }, NOTIFICATION_AUTO_DISMISS_MS);
-                });
             })
             .catch(() => { /* Notification display failed - browser may have blocked it */ })
     );
 });
 
+
+function getSafeNotificationUrl(rawUrl) {
+    try {
+        const parsed = new URL(String(rawUrl || '/m/dashboard'), self.location.origin);
+        if (parsed.origin === self.location.origin && (parsed.protocol === 'https:' || parsed.protocol === 'http:')) {
+            return parsed.pathname + parsed.search + parsed.hash;
+        }
+    } catch {
+        /* Fallback to safe dashboard route */
+    }
+    return '/m/dashboard';
+}
 
 // Notification click handler
 self.addEventListener('notificationclick', (event) => {
@@ -300,24 +296,26 @@ self.addEventListener('notificationclick', (event) => {
     let url = event.notification.data?.mobileUrl || event.notification.data?.url || '/m/dashboard';
 
     if (action === 'view_order' && event.notification.data?.orderId) {
-        url = `/m/orders/${event.notification.data.orderId}`;
+        url = `/m/orders/${encodeURIComponent(String(event.notification.data.orderId))}`;
     } else if (action === 'view_inbox') {
         url = '/m/inbox';
     }
+
+    const safeUrl = getSafeNotificationUrl(url);
 
     event.waitUntil(
         clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
             // Check if app is already open
             for (const client of windowClients) {
-                if (client.url.includes(self.location.origin) && 'focus' in client) {
+                if (client.url.startsWith(self.location.origin) && 'focus' in client) {
                     client.focus();
-                    client.navigate(url);
+                    client.navigate(safeUrl);
                     return;
                 }
             }
             // Open new window if app not open
             if (clients.openWindow) {
-                return clients.openWindow(url);
+                return clients.openWindow(safeUrl);
             }
         })
     );
@@ -364,6 +362,10 @@ async function syncOfflineActions() {
                             actionType: action.type
                         });
                     });
+                } else if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+                    // Drop permanent client errors (400/401/403/404) so they don't retry forever
+                    await clearPendingAction(action.id);
+                    console.warn('[SW] Dropped permanently rejected action:', action.id, response.status);
                 } else {
                     console.warn('[SW] Action sync failed:', action.id, response.status);
                 }
@@ -386,37 +388,16 @@ self.addEventListener('periodicsync', (event) => {
 });
 
 async function refreshDashboardData() {
-    console.log('[SW] Refreshing dashboard data...');
-
+    // Authenticated API responses must never be cached by URL in the service worker
+    // because responses are scoped by Authorization + X-Account-ID headers.
+    // Instead, notify open app windows so they can refresh with active auth context.
     try {
-        // Fetch key dashboard data endpoints and cache the responses
-        const endpoints = [
-            '/api/analytics/kpis?range=today',
-            '/api/orders/summary'
-        ];
-
-        const cache = await caches.open(CACHE_NAME);
-
-        for (const endpoint of endpoints) {
-            try {
-                const response = await fetch(endpoint, { credentials: 'include' });
-                if (response.ok) {
-                    // Store in cache for offline access
-                    await cache.put(endpoint, response.clone());
-                    console.log('[SW] Cached:', endpoint);
-                }
-            } catch (err) {
-                console.warn('[SW] Failed to refresh:', endpoint);
-            }
-        }
-
-        // Notify the app that data was refreshed
         const allClients = await self.clients.matchAll({ type: 'window' });
         allClients.forEach(client => {
             client.postMessage({ type: 'DASHBOARD_REFRESHED' });
         });
     } catch (err) {
-        /* Dashboard refresh failed - will retry on next periodic sync */
+        /* Best-effort notification */
     }
 }
 
@@ -427,9 +408,11 @@ self.addEventListener('message', (event) => {
     if (event.data?.type === 'QUEUE_OFFLINE_ACTION') {
         queueOfflineAction(event.data.action)
             .then((id) => {
-                event.source.postMessage({ type: 'ACTION_QUEUED', id });
-                // Request background sync
-                return self.registration.sync.register(SYNC_TAG);
+                event.source?.postMessage({ type: 'ACTION_QUEUED', id });
+                // Request background sync if supported by this browser
+                if ('sync' in self.registration) {
+                    return self.registration.sync.register(SYNC_TAG);
+                }
             })
             .catch((err) => {
                 /* Failed to queue action - user will need to retry */
@@ -441,6 +424,6 @@ self.addEventListener('message', (event) => {
     }
 
     if (event.data?.type === 'GET_VERSION') {
-        event.source.postMessage({ type: 'VERSION', version: CACHE_VERSION });
+        event.source?.postMessage({ type: 'VERSION', version: CACHE_VERSION });
     }
 });

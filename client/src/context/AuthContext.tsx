@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, ReactNode, useCallback, useRef } from 'react';
+import { createContext, useContext, useState, useEffect, ReactNode, useCallback, useMemo, useRef } from 'react';
 import { Logger } from '../utils/logger';
 import { getStoredAuthUserId, invalidateAuthSession, registerAuthRefresh, type SilentRefreshResult } from '../services/api';
 /* eslint-disable react-refresh/only-export-components */
@@ -35,11 +35,25 @@ const REFRESH_WAIT_POLL_MS = 250;
 const RESUME_REFRESH_THRESHOLD_MS = 60_000;
 const AUTH_REFRESHING_KEY = 'overseek:auth-refreshing';
 
-// EDGE CASE FIX: Parse JWT to get expiry time
+// EDGE CASE FIX: Parse base64url-encoded JWT payload to get expiry time
 function getTokenExpiry(token: string): number | null {
     try {
-        const payload = JSON.parse(atob(token.split('.')[1]));
+        const segment = token.split('.')[1];
+        if (!segment) return null;
+        const base64 = segment.replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+        const payload = JSON.parse(atob(padded));
         return payload.exp ? payload.exp * 1000 : null; // Convert to milliseconds
+    } catch {
+        return null;
+    }
+}
+
+function parseStoredUser(raw: string | null): User | null {
+    if (!raw) return null;
+    try {
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? (parsed as User) : null;
     } catch {
         return null;
     }
@@ -61,10 +75,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const syncSessionFromStorage = useCallback((): boolean => {
         const storedToken = localStorage.getItem('token');
-        const storedUser = localStorage.getItem('user');
+        const parsedUser = parseStoredUser(localStorage.getItem('user'));
         setToken(storedToken);
-        setUser(storedUser ? JSON.parse(storedUser) : null);
-        return Boolean(storedToken && storedUser);
+        setUser(parsedUser);
+        return Boolean(storedToken && parsedUser);
     }, []);
 
     const clearSession = useCallback(() => {
@@ -263,6 +277,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                 const isExpired = expiry && expiry < Date.now();
                 const isExpiringSoon = expiry && expiry < Date.now() + 60000; // Within 1 minute
 
+                const parsedStoredUser = parseStoredUser(storedUser);
+                if (!parsedStoredUser) {
+                    clearSession();
+                    setIsLoading(false);
+                    return;
+                }
+
                 if (isExpired || isExpiringSoon) {
                     // Try to refresh immediately
                     if (storedRefreshToken) {
@@ -274,17 +295,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                         if (refreshed === 'success') {
                             const newToken = localStorage.getItem('token');
                             setToken(newToken);
-                            setUser(JSON.parse(storedUser));
+                            setUser(parsedStoredUser);
                             if (newToken) scheduleRefresh(newToken);
                         } else if (refreshed === 'retryable_failure') {
                             setToken(storedToken);
-                            setUser(JSON.parse(storedUser));
+                            setUser(parsedStoredUser);
                             scheduleRefresh(storedToken, REFRESH_RETRY_DELAY_MS);
                         }
                     } else clearSession();
                 } else {
                     setToken(storedToken);
-                    setUser(JSON.parse(storedUser));
+                    setUser(parsedStoredUser);
                     scheduleRefresh(storedToken);
                 }
             }
@@ -358,9 +379,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             }
 
             const storedToken = localStorage.getItem('token');
-            const storedUser = localStorage.getItem('user');
+            const parsedUser = parseStoredUser(localStorage.getItem('user'));
             setToken(storedToken);
-            setUser(storedUser ? JSON.parse(storedUser) : null);
+            setUser(parsedUser);
         };
 
         window.addEventListener('storage', handleStorage);
@@ -377,7 +398,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return () => window.removeEventListener('overseek:auth-expired', handleAuthExpired);
     }, [clearSession, releaseRefreshLock]);
 
-    const login = (newToken: string, newUser: User, refreshToken?: string) => {
+    const login = useCallback((newToken: string, newUser: User, refreshToken?: string) => {
         invalidateAuthSession();
         sessionVersionRef.current++;
         refreshInFlightRef.current = null;
@@ -388,26 +409,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } else localStorage.removeItem('refreshToken');
         setToken(newToken);
         setUser(newUser);
-    };
+    }, []);
 
-    const logout = () => {
+    const logout = useCallback(() => {
         // Clear refresh timeout
         if (refreshTimeoutRef.current) {
             clearTimeout(refreshTimeoutRef.current);
         }
         releaseRefreshLock();
         clearSession();
-    };
+    }, [releaseRefreshLock, clearSession]);
 
-    const updateUser = (updatedUser: User) => {
+    const updateUser = useCallback((updatedUser: User) => {
         // Merge with existing user to keep fields not present in update if any
-        const newUser = { ...user, ...updatedUser };
-        setUser(newUser);
-        localStorage.setItem('user', JSON.stringify(newUser));
-    };
+        setUser((prevUser) => {
+            const newUser = { ...prevUser, ...updatedUser };
+            localStorage.setItem('user', JSON.stringify(newUser));
+            return newUser;
+        });
+    }, []);
+
+    const contextValue = useMemo(
+        () => ({ user, token, isLoading, login, logout, updateUser }),
+        [user, token, isLoading, login, logout, updateUser]
+    );
 
     return (
-        <AuthContext.Provider value={{ user, token, isLoading, login, logout, updateUser }}>
+        <AuthContext.Provider value={contextValue}>
             {children}
         </AuthContext.Provider>
     );

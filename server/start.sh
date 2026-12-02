@@ -42,7 +42,9 @@ if [ -z "$DATABASE_URL" ]; then
   PG_HOST="${POSTGRES_HOST:-postgres}"
   PG_PORT="${POSTGRES_PORT:-5432}"
   PG_DB="${POSTGRES_DB:-overseek}"
-  export DATABASE_URL="postgres://${PG_USER}:${PG_PASS}@${PG_HOST}:${PG_PORT}/${PG_DB}"
+  PG_USER_ENC="$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$PG_USER")"
+  PG_PASS_ENC="$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$PG_PASS")"
+  export DATABASE_URL="postgres://${PG_USER_ENC}:${PG_PASS_ENC}@${PG_HOST}:${PG_PORT}/${PG_DB}"
   echo "[Startup] DATABASE_URL constructed from env vars (host: ${PG_HOST})"
 fi
 

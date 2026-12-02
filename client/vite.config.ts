@@ -105,7 +105,7 @@ export default defineConfig(({ mode }) => {
             host: env.HOST === 'true' ? true : (env.HOST || true), // Default to true for Docker, or allow override
             port: parseInt(env.PORT) || 5173,
             watch: {
-                usePolling: true
+                usePolling: env.CHOKIDAR_USEPOLLING === 'true'
             },
             // Disable caching for critical files to prevent stale asset issues
             headers: {
@@ -136,7 +136,7 @@ export default defineConfig(({ mode }) => {
         },
         optimizeDeps: {
             // Don't include react/react-dom - React 19 is ESM-native and doesn't need pre-bundling
-            include: ['react-grid-layout', 'cookie', 'react-router', 'react-router-dom', 'react-email-editor'],
+            include: ['react-grid-layout', 'cookie', 'react-router', 'react-router-dom'],
         },
         build: {
             // Namespace every release so a transient 502 cached by an outer proxy
@@ -159,7 +159,6 @@ export default defineConfig(({ mode }) => {
                             if (id.includes('react-grid-layout') || id.includes('react-resizable')) return 'grid';
                             if (id.includes('@xyflow')) return 'flow';
                             if (id.includes('lexical') || id.includes('@lexical')) return 'editor';
-                            if (id.includes('react-email-editor')) return 'email-editor';
                             if (id.includes('react-markdown') || id.includes('remark-gfm')) return 'markdown';
                             if (id.includes('lucide-react')) return 'icons';
                         }

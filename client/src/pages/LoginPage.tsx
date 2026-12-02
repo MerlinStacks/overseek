@@ -40,10 +40,18 @@ export function LoginPage() {
                 body: JSON.stringify({ email, password }),
             });
 
-            const data = await response.json();
+            let data: any = null;
+            try {
+                data = await response.json();
+            } catch {
+                if (!response.ok) {
+                    throw new Error(`Login failed (HTTP ${response.status}). Please try again.`);
+                }
+                throw new Error('Unexpected response from server.');
+            }
 
             if (!response.ok) {
-                throw new Error(data.error || 'Login failed');
+                throw new Error(data?.error || 'Login failed');
             }
 
             // EDGE CASE FIX: Pass refresh token to auth context for silent refresh

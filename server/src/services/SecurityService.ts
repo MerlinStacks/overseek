@@ -5,6 +5,7 @@ import { generateToken } from '../utils/auth';
 import crypto from 'crypto';
 import { prisma } from '../utils/prisma';
 import { Logger } from '../utils/logger';
+import { encrypt, decrypt } from '../utils/encryption';
 
 // Otplib 12 generated 10-byte secrets; keep persisted enrollments valid while
 // new otplib 13 enrollments use its stronger 20-byte default.
@@ -44,7 +45,27 @@ export class SecurityService {
     }
 
     static verifyTwoFactorToken(token: string, secret: string): boolean {
-        return verifySync({ token, secret, guardrails: LEGACY_TOTP_GUARDRAILS }).valid;
+        const resolvedSecret = decrypt(secret);
+        return verifySync({ token, secret: resolvedSecret, guardrails: LEGACY_TOTP_GUARDRAILS }).valid;
+    }
+
+    static async redeemBackupCode(userId: string, code: string, storedHashes: unknown): Promise<boolean> {
+        if (!Array.isArray(storedHashes) || storedHashes.length === 0) return false;
+        const normalized = code.trim().toLowerCase();
+        if (!normalized) return false;
+        const candidateHash = this.hashToken(normalized);
+        const matchIndex = storedHashes.findIndex(
+            (item) => typeof item === 'string' && item.length === candidateHash.length &&
+                crypto.timingSafeEqual(Buffer.from(item, 'utf8'), Buffer.from(candidateHash, 'utf8'))
+        );
+        if (matchIndex === -1) return false;
+
+        const remaining = storedHashes.filter((_, idx) => idx !== matchIndex);
+        await prisma.user.update({
+            where: { id: userId },
+            data: { twoFactorBackupCodes: remaining as any }
+        });
+        return true;
     }
 
     static async enableTwoFactor(userId: string, secret: string) {
@@ -55,7 +76,7 @@ export class SecurityService {
         await prisma.user.update({
             where: { id: userId },
             data: {
-                twoFactorSecret: secret,
+                twoFactorSecret: encrypt(secret),
                 isTwoFactorEnabled: true,
                 twoFactorBackupCodes: hashedBackupCodes as any
             }
@@ -103,10 +124,15 @@ export class SecurityService {
         });
 
         if (!refreshToken || refreshToken.revokedAt || new Date() > refreshToken.expiresAt) {
-            // Token Reuse Detection: if token not found, could be reuse attempt
-            Logger.warn('Refresh token validation failed', {
-                reason: !refreshToken ? 'not_found' : refreshToken.revokedAt ? 'revoked' : 'expired'
-            });
+            if (refreshToken?.revokedAt) {
+                // Token Reuse Detection: revoke all active sessions for this user
+                Logger.warn('Revoked refresh token reused — revoking user sessions', { userId: refreshToken.userId });
+                await this.revokeUserSessions(refreshToken.userId);
+            } else {
+                Logger.warn('Refresh token validation failed', {
+                    reason: !refreshToken ? 'not_found' : 'expired'
+                });
+            }
             throw new Error('Invalid refresh token');
         }
 
@@ -116,14 +142,16 @@ export class SecurityService {
         // EDGE CASE FIX: 30-day expiry for rotated refresh tokens
         const newExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
 
-        // Revoke old + create new atomically to prevent session loss on crash
-        // and eliminate race conditions on concurrent refresh calls
-        const [, newRefreshTokenRecord] = await prisma.$transaction([
-            prisma.refreshToken.update({
-                where: { id: refreshToken.id },
+        // Atomically claim & revoke old token inside transaction to prevent concurrent rotation races
+        const newRefreshTokenRecord = await prisma.$transaction(async (tx) => {
+            const revoked = await tx.refreshToken.updateMany({
+                where: { id: refreshToken.id, revokedAt: null },
                 data: { revokedAt: new Date() }
-            }),
-            prisma.refreshToken.create({
+            });
+            if (revoked.count !== 1) {
+                throw new Error('Refresh token already rotated');
+            }
+            return tx.refreshToken.create({
                 data: {
                     token: newRefreshTokenHash, // Store hash
                     userId: refreshToken.userId,
@@ -131,8 +159,8 @@ export class SecurityService {
                     ipAddress,
                     userAgent
                 }
-            })
-        ]);
+            });
+        });
 
         // Include new sessionId in access token
         const newAccessToken = generateToken({ userId: refreshToken.userId, sessionId: newRefreshTokenRecord.id });

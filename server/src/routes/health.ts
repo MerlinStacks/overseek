@@ -179,9 +179,10 @@ const healthRoutes: FastifyPluginAsync = async (fastify) => {
             Logger.warn('[Health] Runtime telemetry collection failed', { error });
         }
 
-        // Return 200 for healthy/degraded, 503 only if ALL services are down
-        // This allows the container to be marked healthy even if ES is still starting
-        return reply.code(allDown ? 503 : 200).send(status);
+        // Return 503 if critical dependencies (database or redis) are down.
+        // Allow 200 (degraded) if only Elasticsearch is still starting up.
+        const criticalDown = !checks.database || !checks.redis;
+        return reply.code(criticalDown ? 503 : 200).send(status);
     });
 
     /**

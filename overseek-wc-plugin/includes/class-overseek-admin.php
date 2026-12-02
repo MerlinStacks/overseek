@@ -241,7 +241,7 @@ class OverSeek_Admin
 		$artwork_events_endpoint  = home_url('/wp-json/overseek/v1/artwork-events');
 		$product_reviews_feed_url = class_exists('OverSeek_Google_Product_Review_Feed') ? OverSeek_Google_Product_Review_Feed::get_feed_url() : add_query_arg('overseek_google_product_reviews', '1', home_url('/'));
 		$is_configured      = !empty($api_url) && !empty($account_id);
-		$enabled_features   = array_filter(array(
+		$feature_flags      = array(
 			get_option('overseek_enable_tracking'),
 			get_option('overseek_track_pageviews', '1'),
 			get_option('overseek_enable_chat'),
@@ -250,7 +250,9 @@ class OverSeek_Admin
 			get_option('overseek_enable_google_product_review_feed'),
 			get_option('overseek_enable_vitals'),
 			get_option('overseek_enable_processing_invoice_sync', '1'),
-		));
+		);
+		$enabled_features   = array_filter($feature_flags);
+		$total_features     = count($feature_flags);
 		$status_label       = $is_configured ? 'Connected' : 'Needs setup';
 		$status_description = $is_configured
 			? 'Your store is linked. Save updates here and verify activity from the OverSeek dashboard.'
@@ -286,8 +288,8 @@ class OverSeek_Admin
 				</div>
 				<div class="overseek-admin__stat-card">
 					<span class="overseek-admin__stat-label">Enabled features</span>
-					<strong><?php echo esc_html((string) count($enabled_features)); ?>/7</strong>
-					<p>Tracking, chat, Bot Shield, reviews, review feed, vitals, and invoice sync can be toggled independently.</p>
+					<strong><?php echo esc_html((string) count($enabled_features) . '/' . (string) $total_features); ?></strong>
+					<p>Tracking, pageviews, chat, Bot Shield, reviews, review feed, vitals, and invoice sync can be toggled independently.</p>
 				</div>
 				<div class="overseek-admin__stat-card">
 					<span class="overseek-admin__stat-label">Privacy retention</span>

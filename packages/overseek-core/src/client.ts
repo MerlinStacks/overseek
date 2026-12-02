@@ -58,6 +58,9 @@ export class OverseekClient {
         'Authorization': `Bearer ${this.token}`,
         'x-account-id': this.accountId,
       },
+      signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(30_000)
+        : undefined,
     });
 
     if (!res.ok) {

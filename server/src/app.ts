@@ -1,4 +1,4 @@
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 
 import Fastify, { FastifyError, LogController } from 'fastify';
 import cors from '@fastify/cors';
@@ -10,7 +10,7 @@ import http from 'http';
 import { prisma } from './utils/prisma';
 import { esClient } from './utils/elastic';
 import { QueueFactory } from './services/queue/QueueFactory';
-import { AutomationEngine } from './services/AutomationEngine';
+import { automationEngine } from './services/AutomationEngine';
 import { RATE_LIMITS, UPLOAD_LIMITS } from './config/limits';
 import { registerRoutes } from './config/routes';
 import { Logger, fastifyLoggerConfig } from './utils/logger';
@@ -22,8 +22,6 @@ import { requireSuperAdminFastify } from './middleware/auth';
 import { publicUploadsRoutes } from './routes/publicUploads';
 
 QueueFactory.init();
-
-const automationEngine = new AutomationEngine();
 
 const fastify = Fastify({
     logger: fastifyLoggerConfig,
@@ -51,7 +49,9 @@ const DASHBOARD_POLL_ALLOWLIST_PATHS = new Set([
 
 function shouldSkipGlobalRateLimit(req: { method: string; url: string }): boolean {
     const path = req.url.split('?')[0];
-    if (RATE_LIMIT_ALLOWLIST_PREFIXES.some(prefix => req.url.startsWith(prefix))) return true;
+    // Never exempt unauthenticated public live-chat endpoints from rate limiting
+    if (path.startsWith('/api/chat/public')) return false;
+    if (RATE_LIMIT_ALLOWLIST_PREFIXES.some(prefix => path.startsWith(prefix))) return true;
 
     // These authenticated live-dashboard polls are intentionally frequent and
     // can otherwise exhaust the shared IP bucket for teams behind one NAT/proxy.
@@ -131,8 +131,9 @@ async function build() {
     fastify.addHook('onRequest', async (request) => { (request as any).startTime = Date.now(); });
     fastify.addHook('onResponse', async (request, reply) => {
         const duration = Date.now() - ((request as any).startTime || Date.now());
-        if (!request.url.includes('/health')) {
-            Logger.http(`${request.method} ${request.url}`, { status: reply.statusCode, duration: `${duration}ms`, requestId: (request as any).requestId });
+        const safePath = request.url.split('?')[0];
+        if (!safePath.includes('/health')) {
+            Logger.http(`${request.method} ${safePath}`, { status: reply.statusCode, duration: `${duration}ms`, requestId: (request as any).requestId });
         }
     });
 

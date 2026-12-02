@@ -22,7 +22,7 @@ import { emitCrossTabEvent, subscribeToCrossTabEvents } from '../utils/productCr
 import { InvoiceGenerationIssueModal } from '../components/invoicing/InvoiceGenerationIssueModal';
 import { generateCanonicalInvoice, InvoiceGenerationError } from '../utils/invoiceGeneration';
 import type { InvoiceGenerationIssue } from '../utils/invoiceGeneration';
-import { getPersonaliseItItemMeta } from '../../../packages/overseek-core/src/invoiceItemUtils';
+import { getPersonaliseItItemMeta } from '@overseek/core';
 
 interface Attribution {
     firstTouchSource: string;

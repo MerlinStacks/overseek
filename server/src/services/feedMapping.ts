@@ -668,6 +668,7 @@ export class FeedMappingService {
         const { rows } = await this.getFeedRows(accountId, channel, 1, Number.MAX_SAFE_INTEGER, '', variationMode);
 
         const xmlEscape = (value: string): string => value
+            // eslint-disable-next-line no-control-regex
             .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')

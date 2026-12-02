@@ -190,6 +190,25 @@ class OverSeek_API {
 			return $this->integration_error( 'unsupported_video_type', 'This video file type is not supported by WordPress.', 415 );
 		}
 
+		if ( function_exists( 'finfo_open' ) && defined( 'FILEINFO_MIME_TYPE' ) ) {
+			$finfo = finfo_open( FILEINFO_MIME_TYPE );
+			if ( false !== $finfo ) {
+				$detected_mime = (string) finfo_buffer( $finfo, substr( $body, 0, 65536 ) );
+				finfo_close( $finfo );
+				$allowed_magic_prefixes = [ 'video/', 'application/octet-stream' ];
+				$matches_allowed = false;
+				foreach ( $allowed_magic_prefixes as $prefix ) {
+					if ( str_starts_with( $detected_mime, $prefix ) ) {
+						$matches_allowed = true;
+						break;
+					}
+				}
+				if ( '' !== $detected_mime && ! $matches_allowed ) {
+					return $this->integration_error( 'invalid_video_payload', 'Uploaded file contents do not match a valid video format.', 415 );
+				}
+			}
+		}
+
 		$upload = wp_upload_bits( $filename, null, $body );
 		if ( ! empty( $upload['error'] ) ) {
 			return $this->integration_error( 'video_upload_failed', sanitize_text_field( (string) $upload['error'] ), 500 );
@@ -757,9 +776,17 @@ class OverSeek_API {
 			return $this->integration_error( 'invoice_not_found', 'Invoice PDF not found for this order.', 404 );
 		}
 
+		$raw_filename = basename( $file_path );
+		$safe_filename = function_exists( 'sanitize_file_name' )
+			? sanitize_file_name( $raw_filename )
+			: (string) preg_replace( '/[^a-zA-Z0-9._-]/', '-', $raw_filename );
+		if ( '' === $safe_filename ) {
+			$safe_filename = 'invoice.pdf';
+		}
+
 		nocache_headers();
 		header( 'Content-Type: application/pdf' );
-		header( 'Content-Disposition: inline; filename="' . basename( $file_path ) . '"' );
+		header( 'Content-Disposition: inline; filename="' . $safe_filename . '"' );
 		header( 'X-Content-Type-Options: nosniff' );
 		header( 'Cache-Control: private, no-store, no-cache, must-revalidate, max-age=0' );
 		header( 'Pragma: no-cache' );

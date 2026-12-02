@@ -1,4 +1,5 @@
 import { Component, ErrorInfo, ReactNode } from 'react';
+import * as Sentry from '@sentry/react';
 import { Logger } from '../../utils/logger';
 import { isChunkLoadError, handleChunkLoadError } from '../../utils/deploymentRecovery';
 import { AlertCircle, RotateCw, RefreshCw } from 'lucide-react';
@@ -15,6 +16,8 @@ interface Props {
     allowSoftReset?: boolean;
     /** Max soft reset attempts before forcing full reload. Default: 3 */
     maxSoftResets?: number;
+    /** When this key changes (e.g. route pathname), automatically clear error state */
+    resetKey?: string | number;
 }
 
 interface State {
@@ -58,12 +61,26 @@ export class ErrorBoundary extends Component<Props, State> {
         return { hasError: true, error };
     }
 
+    public componentDidUpdate(prevProps: Props) {
+        if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+            this.setState({ hasError: false, error: null, softResetCount: 0 });
+        }
+    }
+
     public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
         Logger.error('ErrorBoundary caught error:', {
             error: error.message,
             stack: error.stack,
             componentStack: errorInfo.componentStack
         });
+
+        try {
+            Sentry.captureException(error, {
+                extra: { componentStack: errorInfo.componentStack }
+            });
+        } catch (sentryError) {
+            Logger.error('ErrorBoundary Sentry reporting failed', { error: sentryError });
+        }
 
         // Notify parent if callback provided
         try {

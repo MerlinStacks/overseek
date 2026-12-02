@@ -11,10 +11,6 @@
         "test": "vitest",
         "test:run": "vitest run"
     },
-    "overrides": {
-        "react": "^19.2.0",
-        "react-dom": "^19.2.0"
-    },
     "dependencies": {
         "@lexical/html": "^0.48.0",
         "@lexical/link": "^0.48.0",
@@ -26,9 +22,7 @@
         "@overseek/core": "1.0.0",
         "@sentry/react": "^10.66.0",
         "@tanstack/react-query": "^5.101.2",
-        "@tanstack/react-virtual": "^3.14.6",
         "@xyflow/react": "^12.11.2",
-        "axios": "^1.18.1",
         "clsx": "^2.1.1",
         "cmdk": "^1.1.1",
         "date-fns": "^4.4.0",
@@ -49,11 +43,11 @@
         "react-virtuoso": "^4.18.10",
         "remark-gfm": "^4.0.1",
         "socket.io-client": "^4.8.3",
-        "tailwind-merge": "^3.6.0"
+        "tailwind-merge": "^3.6.0",
+        "zod": "^4.4.3"
     },
     "devDependencies": {
         "@eslint/js": "^10.0.1",
-        "@tailwindcss/postcss": "^4.3.3",
         "@tailwindcss/vite": "^4.3.3",
         "@testing-library/dom": "^10.4.1",
         "@testing-library/jest-dom": "^6.9.1",
@@ -62,7 +56,6 @@
         "@types/react": "^19.2.17",
         "@types/react-dom": "^19.2.3",
         "@types/react-grid-layout": "^1.3.6",
-        "@types/react-router-dom": "^5.3.3",
         "@vitejs/plugin-react": "^6.0.3",
         "eslint": "^10.7.0",
         "eslint-plugin-react-hooks": "^7.1.1",

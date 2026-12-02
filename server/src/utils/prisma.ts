@@ -3,6 +3,7 @@
 import { Pool } from 'pg';
 import { SerializedPrismaPg } from './serializedPrismaPg';
 import { PrismaClient } from '@prisma/client';
+import { Logger } from './logger';
 
 
 export * from '@prisma/client';
@@ -19,7 +20,12 @@ function createPrismaClientWithPool(): PrismaClient {
         connectionTimeoutMillis: 30000,
     });
 
-    const adapter = new SerializedPrismaPg(pool);
+    // Prevent unhandled 'error' events on idle clients from crashing the process
+    pool.on('error', (error) => {
+        Logger.error('[Prisma] Idle pg pool error', { error });
+    });
+
+    const adapter = new SerializedPrismaPg(pool, { disposeExternalPool: true });
     return new PrismaClient({ adapter });
 }
 

@@ -16,8 +16,10 @@ interface SocketInitResult {
 export async function initializeSocketIO(server: http.Server, fastify: FastifyInstance): Promise<SocketInitResult> {
     const socketOrigins = process.env.CORS_ORIGINS
         ? process.env.CORS_ORIGINS.split(',').map((value) => value.trim()).filter(Boolean)
-        : (process.env.CORS_ORIGIN ? [process.env.CORS_ORIGIN] : []);
-    const socketOriginSetting = socketOrigins.length > 0 ? socketOrigins : '*';
+        : (process.env.CORS_ORIGIN
+            ? [process.env.CORS_ORIGIN]
+            : (process.env.CLIENT_URL ? [process.env.CLIENT_URL, 'http://localhost:5173'] : ['http://localhost:5173']));
+    const socketOriginSetting = socketOrigins;
 
     const io = new Server(server, {
         cors: { origin: socketOriginSetting, methods: ['GET', 'POST'] }
@@ -81,11 +83,16 @@ export async function initializeSocketIO(server: http.Server, fastify: FastifyIn
         Logger.info('[Socket.IO] Redis adapter enabled for horizontal scaling');
     } catch (error) {
         await disposeAdapter?.().catch(cleanupError => Logger.warn('[Socket.IO] Adapter cleanup failed', { error: cleanupError }));
+        disposeAdapter = undefined;
         Logger.warn('[Socket.IO] Redis adapter not available, running in single-instance mode', { error });
     }
 
     setIO(io);
     onShutdown(() => new Promise<void>(resolve => { io.close(() => resolve()); }));
+    if (disposeAdapter) {
+        const cleanup = disposeAdapter;
+        onShutdown(async () => { await cleanup(); }, 'resources');
+    }
 
     const chatService = new ChatService(io);
 

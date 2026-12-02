@@ -334,24 +334,32 @@ class OverSeek_Order_Invoices
         $decoded = false;
 
         if ($artifact_download_url !== '') {
-            $artifact_response = wp_remote_get($artifact_download_url, [
-                'timeout' => max(5, $request_timeout),
-                'limit_response_size' => self::MAX_INVOICE_PDF_BYTES + 1,
-                'headers' => [
-                    'Accept' => 'application/pdf',
-                ],
-            ]);
+            $artifact_scheme = strtolower((string) wp_parse_url($artifact_download_url, PHP_URL_SCHEME));
+            if ($artifact_scheme === 'https' || $artifact_scheme === 'http') {
+                $http_get = function_exists('wp_safe_remote_get') ? 'wp_safe_remote_get' : 'wp_remote_get';
+                $artifact_response = $http_get($artifact_download_url, [
+                    'timeout' => max(5, $request_timeout),
+                    'limit_response_size' => self::MAX_INVOICE_PDF_BYTES + 1,
+                    'headers' => [
+                        'Accept' => 'application/pdf',
+                    ],
+                ]);
 
-            if (!is_wp_error($artifact_response)) {
-                $artifact_code = (int) wp_remote_retrieve_response_code($artifact_response);
-                if ($artifact_code >= 200 && $artifact_code < 300) {
-                    $artifact_body = wp_remote_retrieve_body($artifact_response);
-                    if (is_string($artifact_body) && $artifact_body !== '') {
-                        if (strlen($artifact_body) > self::MAX_INVOICE_PDF_BYTES) {
-                            $this->set_invoice_status($order, 'failed', 'Invoice PDF payload exceeded the allowed size.');
-                            return false;
+                if (!is_wp_error($artifact_response)) {
+                    $artifact_code = (int) wp_remote_retrieve_response_code($artifact_response);
+                    if ($artifact_code >= 200 && $artifact_code < 300) {
+                        $artifact_body = wp_remote_retrieve_body($artifact_response);
+                        if (is_string($artifact_body) && $artifact_body !== '') {
+                            if (strlen($artifact_body) > self::MAX_INVOICE_PDF_BYTES) {
+                                $this->set_invoice_status($order, 'failed', 'Invoice PDF payload exceeded the allowed size.');
+                                return false;
+                            }
+                            if (!str_starts_with($artifact_body, '%PDF-')) {
+                                $this->set_invoice_status($order, 'failed', 'Invoice artifact payload is not a valid PDF document.');
+                                return false;
+                            }
+                            $decoded = $artifact_body;
                         }
-                        $decoded = $artifact_body;
                     }
                 }
             }
@@ -375,7 +383,8 @@ class OverSeek_Order_Invoices
         }
 
         $safe_order_number = preg_replace('/[^a-zA-Z0-9_-]/', '-', (string) $order->get_order_number());
-        $file_name = wp_unique_filename($private_dir, 'invoice-order-' . ($safe_order_number ?: (string) $order_id) . '-' . gmdate('YmdHis') . '.pdf');
+        $random_suffix = bin2hex(random_bytes(8));
+        $file_name = wp_unique_filename($private_dir, 'invoice-order-' . ($safe_order_number ?: (string) $order_id) . '-' . gmdate('YmdHis') . '-' . $random_suffix . '.pdf');
         $file_path = trailingslashit($private_dir) . $file_name;
 
         if ($decoded === false) {
@@ -592,7 +601,28 @@ class OverSeek_Order_Invoices
             return '';
         }
 
-        return (string) $order->get_meta(self::META_INVOICE_PATH);
+        $raw_path = (string) $order->get_meta(self::META_INVOICE_PATH);
+        if ($raw_path === '') {
+            return '';
+        }
+
+        $private_dir = $this->ensure_private_invoice_dir();
+        if ($private_dir === '') {
+            return '';
+        }
+
+        $resolved_dir = realpath($private_dir);
+        $resolved_file = realpath($raw_path);
+        if ($resolved_dir === false || $resolved_file === false) {
+            return '';
+        }
+
+        $prefix = rtrim($resolved_dir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR;
+        if (!str_starts_with($resolved_file, $prefix) || !str_ends_with(strtolower($resolved_file), '.pdf')) {
+            return '';
+        }
+
+        return $resolved_file;
     }
 
     public function try_generate_invoice_now(int $order_id, int $timeout_seconds = 6, bool $force_regenerate = false, bool $revalidate_remote = false): bool

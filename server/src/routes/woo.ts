@@ -6,8 +6,10 @@ import { FastifyPluginAsync } from 'fastify';
 import { WooService } from '../services/woo';
 import { requireAuthFastify } from '../middleware/auth';
 import { Logger } from '../utils/logger';
-import { getAdsAccountIdOrReply } from './ads/routeHelpers';
+import { getRouteAccountIdOrReply } from './routeHelpers';
 import { syncStorefrontConfigToWoo } from '../services/StorefrontConfigSync';
+import { assertSafeOutboundUrl } from '../utils/urlSafety';
+import { prisma } from '../utils/prisma';
 
 const wooRoutes: FastifyPluginAsync = async (fastify) => {
     fastify.addHook('preHandler', requireAuthFastify);
@@ -24,6 +26,15 @@ const wooRoutes: FastifyPluginAsync = async (fastify) => {
                 return reply.code(400).send({
                     success: false,
                     error: 'Store URL, Consumer Key, and Consumer Secret are all required.'
+                });
+            }
+
+            try {
+                await assertSafeOutboundUrl(String(wooUrl));
+            } catch (urlError: any) {
+                return reply.code(400).send({
+                    success: false,
+                    error: urlError?.message || 'Invalid store URL.'
                 });
             }
 
@@ -71,7 +82,7 @@ const wooRoutes: FastifyPluginAsync = async (fastify) => {
 
     fastify.get('/orders', async (request, reply) => {
         try {
-            const accountId = getAdsAccountIdOrReply(request, reply);
+            const accountId = getRouteAccountIdOrReply(request, reply);
             if (!accountId) return;
 
             const woo = await WooService.forAccount(accountId);
@@ -86,7 +97,7 @@ const wooRoutes: FastifyPluginAsync = async (fastify) => {
 
     fastify.get('/products', async (request, reply) => {
         try {
-            const accountId = getAdsAccountIdOrReply(request, reply);
+            const accountId = getRouteAccountIdOrReply(request, reply);
             if (!accountId) return;
 
             const woo = await WooService.forAccount(accountId);
@@ -105,7 +116,7 @@ const wooRoutes: FastifyPluginAsync = async (fastify) => {
 
     fastify.get('/order-statuses', async (request, reply) => {
         try {
-            const accountId = getAdsAccountIdOrReply(request, reply);
+            const accountId = getRouteAccountIdOrReply(request, reply);
             if (!accountId) return;
 
             const woo = await WooService.forAccount(accountId);
@@ -119,8 +130,18 @@ const wooRoutes: FastifyPluginAsync = async (fastify) => {
 
     fastify.post('/configure', async (request, reply) => {
         try {
-            const accountId = getAdsAccountIdOrReply(request, reply);
+            const accountId = getRouteAccountIdOrReply(request, reply);
             if (!accountId) return;
+
+            const userId = request.user?.id;
+            const membership = userId
+                ? await prisma.accountUser.findUnique({ where: { userId_accountId: { userId, accountId } }, select: { role: true } })
+                : null;
+            const isSuperAdmin = (request.user as any)?.isSuperAdmin === true;
+            if (!isSuperAdmin && (!membership || (membership.role !== 'OWNER' && membership.role !== 'ADMIN'))) {
+                return reply.code(403).send({ error: 'Forbidden - requires OWNER or ADMIN' });
+            }
+
             const { origin, wooUrl, wooConsumerKey, wooConsumerSecret } = request.body as any;
 
             const cleanOrigin = origin ? origin.replace(/\/$/, '') : '';
@@ -128,6 +149,11 @@ const wooRoutes: FastifyPluginAsync = async (fastify) => {
 
             let woo;
             if (wooUrl && wooConsumerKey && wooConsumerSecret) {
+                try {
+                    await assertSafeOutboundUrl(String(wooUrl));
+                } catch (urlError: any) {
+                    return reply.code(400).send({ error: urlError?.message || 'Invalid store URL' });
+                }
                 woo = new WooService({
                     url: wooUrl,
                     consumerKey: wooConsumerKey,

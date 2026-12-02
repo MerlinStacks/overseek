@@ -239,13 +239,21 @@ export function usePWAUpdate() {
 
     const handleUpdate = async () => {
         if ('caches' in window) {
-            const names = await caches.keys();
-            await Promise.all(names.map(name => caches.delete(name)));
+            try {
+                const names = await caches.keys();
+                await Promise.all(names.map(name => caches.delete(name)));
+            } catch {
+                /* Ignore cache cleanup errors before reload */
+            }
         }
 
         if ('serviceWorker' in navigator) {
-            const registration = await navigator.serviceWorker.ready;
-            await registration.update();
+            try {
+                const registration = await navigator.serviceWorker.getRegistration();
+                await registration?.update();
+            } catch {
+                /* Proceed with reload even if SW update check fails */
+            }
         }
 
         window.location.reload();
