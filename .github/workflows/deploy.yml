@@ -181,13 +181,23 @@ jobs:
       (needs.build-api.result == 'success' || needs.build-web.result == 'success')
     steps:
       - name: Trigger Portainer redeploy (API)
-        if: needs.build-api.result == 'success' && (secrets.PORTAINER_WEBHOOK_API != '' || vars.PORTAINER_WEBHOOK_API != '')
+        if: needs.build-api.result == 'success'
         env:
           WEBHOOK_URL: ${{ secrets.PORTAINER_WEBHOOK_API || vars.PORTAINER_WEBHOOK_API }}
-        run: curl --fail --show-error --silent --retry 3 -X POST "$WEBHOOK_URL"
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "PORTAINER_WEBHOOK_API not configured; skipping API redeploy trigger."
+            exit 0
+          fi
+          curl --fail --show-error --silent --retry 3 -X POST "$WEBHOOK_URL"
 
       - name: Trigger Portainer redeploy (Web)
-        if: needs.build-web.result == 'success' && (secrets.PORTAINER_WEBHOOK_WEB != '' || vars.PORTAINER_WEBHOOK_WEB != '')
+        if: needs.build-web.result == 'success'
         env:
           WEBHOOK_URL: ${{ secrets.PORTAINER_WEBHOOK_WEB || vars.PORTAINER_WEBHOOK_WEB }}
-        run: curl --fail --show-error --silent --retry 3 -X POST "$WEBHOOK_URL"
+        run: |
+          if [ -z "$WEBHOOK_URL" ]; then
+            echo "PORTAINER_WEBHOOK_WEB not configured; skipping Web redeploy trigger."
+            exit 0
+          fi
+          curl --fail --show-error --silent --retry 3 -X POST "$WEBHOOK_URL"
