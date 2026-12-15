@@ -187,6 +187,10 @@ function ScopedDesignerProperties({ items, selectedId, onUpdateItem, onDeleteIte
                                         className={`relative border-2 border-dashed rounded-xl p-4 text-center transition-all cursor-pointer
                                             ${isDragging ? 'border-[var(--primary-color)] bg-[var(--brand-subtle)]' : 'border-slate-200 hover:border-[var(--primary-color)] hover:bg-[var(--brand-subtle)]'}
                                             ${isUploading ? 'opacity-60 pointer-events-none' : ''}`}
+                                        onClick={(e) => {
+                                            if ((e.target as HTMLElement).closest('button')) return;
+                                            fileInputRef.current?.click();
+                                        }}
                                         onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
                                         onDragLeave={() => setIsDragging(false)}
                                         onDrop={(e) => {
@@ -358,6 +362,10 @@ function ScopedDesignerProperties({ items, selectedId, onUpdateItem, onDeleteIte
                                         className={`relative border-2 border-dashed rounded-xl p-6 text-center transition-all cursor-pointer
                                             ${isDragging ? 'border-[var(--primary-color)] bg-[var(--brand-subtle)]' : 'border-slate-200 hover:border-[var(--primary-color)] hover:bg-[var(--brand-subtle)]'}
                                             ${isUploading ? 'opacity-60 pointer-events-none' : ''}`}
+                                        onClick={(e) => {
+                                            if ((e.target as HTMLElement).closest('button')) return;
+                                            fileInputRef.current?.click();
+                                        }}
                                         onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
                                         onDragLeave={() => setIsDragging(false)}
                                         onDrop={handleDrop}

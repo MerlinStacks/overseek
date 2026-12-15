@@ -20,10 +20,28 @@ import {
 } from '@overseek/core';
 import { Logger } from '../utils/logger';
 import { prisma } from '../utils/prisma';
-import { getUploadsDir } from '../utils/uploadPaths';
+import { getPublicUploadsDir, getUploadsDir } from '../utils/uploadPaths';
 import { INVOICE_SEQUENCE_CHANGED, INVOICE_SOURCE_CHANGED_BEFORE_RENDER, InvoicePreReservationConflict } from './invoiceGenerationErrors';
 
 const INVOICE_DIR = path.join(getUploadsDir(), 'invoices');
+
+/**
+ * Resolves a stored `/uploads/...` invoice asset URL against both the public
+ * uploads root (new uploads) and the legacy uploads root, rejecting traversal.
+ */
+function resolveInvoiceUploadAssetPath(assetUrl: string): string | null {
+    if (!assetUrl.startsWith('/uploads/')) return null;
+    const relative = assetUrl.slice('/uploads/'.length);
+    if (!relative || relative.includes('..') || path.isAbsolute(relative)) return null;
+
+    for (const root of [getPublicUploadsDir(), getUploadsDir()]) {
+        const resolvedRoot = path.resolve(root);
+        const candidate = path.resolve(resolvedRoot, relative);
+        if (!candidate.startsWith(`${resolvedRoot}${path.sep}`)) continue;
+        if (fs.existsSync(candidate)) return candidate;
+    }
+    return null;
+}
 
 type InvoiceTemplateLayout = {
     grid: any[];
@@ -800,12 +818,12 @@ export class InvoiceService {
                                 // Resolve relative URL to local file path
                                 const logoUrl: string = itemConfig.logo;
                                 if (logoUrl.startsWith('/uploads/')) {
-                                    const localPath = path.join(__dirname, '../../', logoUrl.replace(/^\//, ''));
-                                    if (fs.existsSync(localPath)) {
+                                    const localPath = resolveInvoiceUploadAssetPath(logoUrl);
+                                    if (localPath) {
                                         const logoHeight = Math.max(40, Math.min(60, availableHeight));
                                         doc.image(localPath, x, startY, { width: logoWidth, height: logoHeight, fit: [logoWidth, logoHeight] });
                                     } else {
-                                        Logger.warn('Logo file not found on disk', { logoUrl, localPath });
+                                        Logger.warn('Logo file not found on disk', { logoUrl });
                                     }
                                 }
                             } catch (e) {
@@ -1221,12 +1239,12 @@ export class InvoiceService {
                             try {
                                 const imgUrl: string = itemConfig.content;
                                 if (imgUrl.startsWith('/uploads/')) {
-                                    const localPath = path.join(__dirname, '../../', imgUrl.replace(/^\//, ''));
-                                    if (fs.existsSync(localPath)) {
+                                    const localPath = resolveInvoiceUploadAssetPath(imgUrl);
+                                    if (localPath) {
                                         doc.image(localPath, x, startY, { width, fit: [width, 150] });
                                         blockHeight = 150;
                                     } else {
-                                        Logger.warn('Image file not found on disk', { imgUrl, localPath });
+                                        Logger.warn('Image file not found on disk', { imgUrl });
                                         blockHeight = 20;
                                     }
                                 }

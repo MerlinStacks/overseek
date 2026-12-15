@@ -10,7 +10,9 @@ import { requireAuthFastify } from '../middleware/auth';
 import { Logger } from '../utils/logger';
 import path from 'path';
 import fs from 'fs';
+import sharp from 'sharp';
 import { createHmac, randomUUID } from 'crypto';
+import { getPublicUploadsDir } from '../utils/uploadPaths';
 
 function getCanonicalSigningSecret(): string {
     return String(
@@ -65,10 +67,8 @@ function getRegenerateRetryAfterSeconds(accountId: string, orderId: string): num
     return 0;
 }
 
-// Ensure invoice images directory exists
-const invoiceImagesDir = path.join(__dirname, '../../uploads/invoices');
-if (!fs.existsSync(invoiceImagesDir)) {
-    fs.mkdirSync(invoiceImagesDir, { recursive: true });
+function getInvoiceImagesDir(): string {
+    return path.join(getPublicUploadsDir(), 'invoices');
 }
 
 
@@ -169,33 +169,56 @@ const invoicesRoutes: FastifyPluginAsync = async (fastify) => {
         const accountId = request.accountId;
         if (!accountId) return reply.code(400).send({ error: 'Account ID required' });
 
-        let writeStream: fs.WriteStream | undefined;
         try {
             const data = await (request as any).file({ limits: { fileSize: 5 * 1024 * 1024 } });
             if (!data) return reply.code(400).send({ error: 'No file uploaded' });
 
-            // Validate image types
-            const allowedTypes = /jpeg|jpg|png|gif|svg|webp/i;
-            const ext = path.extname(data.filename).toLowerCase();
+            // Validate image extension
+            const allowedTypes = /^(?:jpeg|jpg|png|gif|svg|webp)$/i;
+            const ext = path.extname(data.filename || '').toLowerCase();
             if (!allowedTypes.test(ext.slice(1))) {
                 return reply.code(400).send({ error: 'Invalid file type. Allowed: PNG, JPG, GIF, SVG, WebP' });
             }
 
+            const fileBuffer: Buffer = await data.toBuffer();
+            if ((data as any).file?.truncated || fileBuffer.length > 5 * 1024 * 1024) {
+                return reply.code(400).send({ error: 'File too large. Maximum size is 5MB.' });
+            }
+            if (fileBuffer.length === 0) {
+                return reply.code(400).send({ error: 'Uploaded file is empty' });
+            }
+
+            // Normalize to a clean raster PNG so browser previews, publicUploads serving,
+            // and PDFKit embedding all work safely (including SVG/WebP/GIF logos).
+            let normalizedBuffer: Buffer;
+            try {
+                const image = sharp(fileBuffer, { limitInputPixels: 20_000_000, sequentialRead: true });
+                const metadata = await image.metadata();
+                if (!['jpeg', 'png', 'gif', 'webp', 'svg'].includes(metadata.format || '')) {
+                    return reply.code(400).send({ error: 'Invalid image file. Allowed: PNG, JPG, GIF, SVG, WebP' });
+                }
+                normalizedBuffer = await image.rotate().png().toBuffer();
+            } catch {
+                return reply.code(400).send({ error: 'Could not process image file. Please upload a valid PNG, JPG, GIF, SVG, or WebP.' });
+            }
+
+            if (normalizedBuffer.length > 10 * 1024 * 1024) {
+                return reply.code(400).send({ error: 'Processed image exceeds maximum size' });
+            }
+
+            const invoiceImagesDir = getInvoiceImagesDir();
+            await fs.promises.mkdir(invoiceImagesDir, { recursive: true });
+
             // Generate unique filename with account prefix for isolation
-            const safeFilename = data.filename.replace(/[^a-zA-Z0-9.-]/g, '_');
-            const filename = `${accountId}-${randomUUID()}-${safeFilename}`;
+            const safeAccountId = accountId.replace(/[^a-zA-Z0-9_-]/g, '') || 'account';
+            const baseName = path.basename(data.filename || 'image', ext)
+                .replace(/[^a-zA-Z0-9_-]/g, '_')
+                .replace(/_+/g, '_')
+                .slice(0, 60) || 'image';
+            const filename = `${safeAccountId}-${randomUUID()}-${baseName}.png`;
             const filePath = path.join(invoiceImagesDir, filename);
 
-            // Write file to disk
-            writeStream = fs.createWriteStream(filePath);
-            for await (const chunk of data.file) {
-                writeStream.write(chunk);
-            }
-            writeStream.end();
-            await new Promise<void>((resolve, reject) => {
-                writeStream!.on('finish', resolve);
-                writeStream!.on('error', reject);
-            });
+            await fs.promises.writeFile(filePath, normalizedBuffer);
 
             const imageUrl = `/uploads/invoices/${filename}`;
             Logger.info('Invoice image uploaded', { accountId, filename, url: imageUrl });
@@ -204,10 +227,9 @@ const invoicesRoutes: FastifyPluginAsync = async (fastify) => {
                 success: true,
                 url: imageUrl,
                 filename: data.filename,
-                type: data.mimetype
+                type: 'image/png'
             };
         } catch (error) {
-            if (writeStream) writeStream.destroy();
             Logger.error('Failed to upload invoice image', { error, accountId });
             return reply.code(500).send({ error: 'Failed to upload image' });
         }
