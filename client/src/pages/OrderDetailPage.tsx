@@ -234,25 +234,40 @@ export function OrderDetailPage() {
     };
     const toStringValue = (value: unknown): string => (typeof value === 'string' || typeof value === 'number') ? String(value) : '';
     const toMetaData = (item: OrderLineItem): Array<{ key: string; value: string; display_key?: string; display_value?: string }> => {
-        const publicMeta = (item.meta_data || []).filter((entry): entry is { key: string; value: string; display_key?: string; display_value?: string } => (
-            typeof entry === 'object' &&
-            entry !== null &&
-            typeof (entry as { key?: unknown }).key === 'string' &&
-            typeof (entry as { value?: unknown }).value === 'string'
-        ));
+        const publicMeta = (item.meta_data || [])
+            .filter((entry): entry is { key: string; value: string; display_key?: unknown; display_value?: unknown } => (
+                typeof entry === 'object' &&
+                entry !== null &&
+                typeof (entry as { key?: unknown }).key === 'string' &&
+                !(entry as { key: string }).key.startsWith('_') &&
+                typeof (entry as { value?: unknown }).value === 'string'
+            ))
+            .map((entry) => {
+                const normalized: { key: string; value: string; display_key?: string; display_value?: string } = {
+                    key: entry.key.slice(0, 200),
+                    value: entry.value.slice(0, 20000),
+                };
+                if (typeof entry.display_key === 'string') {
+                    normalized.display_key = entry.display_key.slice(0, 20000);
+                }
+                if (typeof entry.display_value === 'string') {
+                    normalized.display_value = entry.display_value.slice(0, 20000);
+                }
+                return normalized;
+            });
 
         const personalisationLineItem: Parameters<typeof getPersonaliseItItemMeta>[0] = {
             sku: item.sku,
             meta_data: item.meta_data as Parameters<typeof getPersonaliseItItemMeta>[0]['meta_data'],
         };
         const personalisationMeta = getPersonaliseItItemMeta(personalisationLineItem).map((entry) => ({
-            key: entry.label,
-            value: entry.value,
-            display_key: entry.label,
-            display_value: entry.value,
+            key: entry.label.slice(0, 200),
+            value: entry.value.slice(0, 20000),
+            display_key: entry.label.slice(0, 20000),
+            display_value: entry.value.slice(0, 20000),
         }));
 
-        return [...publicMeta, ...personalisationMeta];
+        return [...publicMeta, ...personalisationMeta].slice(0, 200);
     };
 
     const handleGenerateInvoice = async (regenerateAttempt = false) => {

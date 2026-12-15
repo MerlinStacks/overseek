@@ -70,6 +70,21 @@ describe('OrderMetaSection', () => {
         expect(valueNode).toBeInTheDocument();
         expect(valueNode).toHaveClass('whitespace-pre-line');
     });
+
+    it('ignores oversized internal _-prefixed plugin meta and null display fields', () => {
+        render(
+            <OrderMetaSection
+                onImageClick={vi.fn()}
+                metaData={[
+                    { key: '_personaliseit_blob', value: 'x'.repeat(25000), display_value: null as unknown as string },
+                    { key: 'pa_size', value: 'Medium', display_key: null as unknown as string, display_value: null as unknown as string },
+                ]}
+            />
+        );
+
+        expect(screen.queryByRole('status')).toBeNull();
+        expect(screen.getByText('Medium')).toBeInTheDocument();
+    });
 });
 
 describe('fixMojibake', () => {

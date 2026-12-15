@@ -26,8 +26,9 @@ const record = (value: unknown): value is Record<string, unknown> => value !== n
 export function OrderMetaSection({ metaData, onImageClick }: { metaData: Meta[]; onImageClick: (url: string) => void }) {
     const id = useId();
     const [collapsed, setCollapsed] = useState<string[]>([]);
-    if (!Array.isArray(metaData) || metaData.length > 200 || metaData.some(value => !record(value) || typeof value.key !== 'string' || value.key.length > 200 || typeof value.value !== 'string' || value.value.length > 20000 || ['display_key', 'display_value'].some(key => value[key] !== undefined && (typeof value[key] !== 'string' || String(value[key]).length > 20000)))) return <p role="status">Order metadata unavailable: unsupported or oversized data.</p>;
+    if (!Array.isArray(metaData) || metaData.length > 200 || metaData.some(value => !record(value) || typeof value.key !== 'string')) return <p role="status">Order metadata unavailable: unsupported or oversized data.</p>;
     const rows = metaData.filter(row => !row.key.startsWith('_'));
+    if (rows.some(value => value.key.length > 200 || typeof value.value !== 'string' || value.value.length > 20000 || ['display_key', 'display_value'].some(key => { const field = (value as unknown as Record<string, unknown>)[key]; return field !== undefined && field !== null && (typeof field !== 'string' || field.length > 20000); }))) return <p role="status">Order metadata unavailable: unsupported or oversized data.</p>;
     if (!rows.length) return null;
     const category = (row: Meta) => extractImageUrl(row.value) ? 'Uploaded Files' : row.key.startsWith('pa_') || ['size', 'color', 'colour', 'variant', 'style', 'material', 'weight'].includes(row.key.toLowerCase()) ? 'Product Options' : 'Custom Fields';
     const renderRow = (row: Meta, index: number) => {

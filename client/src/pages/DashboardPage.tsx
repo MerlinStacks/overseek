@@ -112,6 +112,32 @@ interface DashboardWidgetResponse {
     settings?: unknown;
 }
 
+const MAX_DASHBOARD_WIDGETS = 50;
+
+function normalizeWidgetPosition(raw: unknown, fallbackW: number, fallbackH: number): { x: number; y: number; w: number; h: number } {
+    let parsed: unknown = raw;
+    if (typeof parsed === 'string') {
+        try {
+            parsed = JSON.parse(parsed);
+        } catch {
+            parsed = null;
+        }
+    }
+    const pos = isRecord(parsed) ? parsed : {};
+    const toInt = (value: unknown, fallback: number) =>
+        typeof value === 'number' && Number.isFinite(value) ? Math.round(value) : fallback;
+    const x = Math.max(0, Math.min(11, toInt(pos.x, 0)));
+    const rawW = Math.max(1, Math.min(12, toInt(pos.w, fallbackW)));
+    const w = x + rawW > 12 ? 12 - x : rawW;
+    const y = Math.max(0, Math.min(2000, toInt(pos.y, 0)));
+    const h = Math.max(1, Math.min(100, toInt(pos.h, fallbackH)));
+    return { x, y, w, h };
+}
+
+function normalizeWidgetSettings(raw: unknown): Record<string, unknown> | undefined {
+    return isRecord(raw) ? raw : undefined;
+}
+
 export function DashboardPage() {
     const { user, token } = useAuth(); const { currentAccount } = useAccount();
     if (!token || !currentAccount) return <p>Sign in and select an account to view your dashboard.</p>;
@@ -158,14 +184,20 @@ function ScopedDashboardPage() {
 
             // Transform DB widgets to state
             if (!active.current) return;
-            if (!Array.isArray(data.widgets) || data.widgets.length > 50 || typeof data.updatedAt !== 'string' || !Number.isFinite(Date.parse(data.updatedAt))) throw new Error('Invalid dashboard snapshot');
-            const mapped = data.widgets.map((w) => ({
-                id: w.id, // Use unique ID for key
-                widgetKey: w.widgetKey,
-                position: (typeof w.position === 'string' ? JSON.parse(w.position) : w.position) as WidgetInstance['position'],
-                settings: w.settings
-            }));
-            if (mapped.some(widget => !Object.prototype.hasOwnProperty.call(WidgetRegistry, widget.widgetKey) || !isRecord(widget.position) || !['x', 'y', 'w', 'h'].every(key => typeof widget.position[key as keyof typeof widget.position] === 'number' && Number.isFinite(widget.position[key as keyof typeof widget.position])))) throw new Error('Invalid widget positions');
+            if (!Array.isArray(data.widgets) || typeof data.updatedAt !== 'string' || !Number.isFinite(Date.parse(data.updatedAt))) throw new Error('Invalid dashboard snapshot');
+            const mapped: WidgetInstance[] = [];
+            for (const w of data.widgets) {
+                if (mapped.length >= MAX_DASHBOARD_WIDGETS) break;
+                if (!isRecord(w) || typeof w.id !== 'string' || !w.id || typeof w.widgetKey !== 'string') continue;
+                if (!Object.prototype.hasOwnProperty.call(WidgetRegistry, w.widgetKey)) continue;
+                const entry = WidgetRegistry[w.widgetKey];
+                mapped.push({
+                    id: w.id, // Use unique ID for key
+                    widgetKey: w.widgetKey,
+                    position: normalizeWidgetPosition(w.position, entry.defaultW, entry.defaultH),
+                    settings: normalizeWidgetSettings(w.settings)
+                });
+            }
             version.current = data.updatedAt; blocked.current = false; setSaveError(null);
             setWidgets(mapped);
         } catch (err) {
@@ -247,11 +279,15 @@ function ScopedDashboardPage() {
                 },
                 body: JSON.stringify({
                     version: version.current,
-                    widgets: snapshot.map(w => ({
-                        widgetKey: w.widgetKey,
-                        position: w.position,
-                        settings: w.settings
-                    }))
+                    widgets: snapshot.slice(0, MAX_DASHBOARD_WIDGETS).map(w => {
+                        const entry = WidgetRegistry[w.widgetKey];
+                        const settings = normalizeWidgetSettings(w.settings);
+                        return {
+                            widgetKey: w.widgetKey,
+                            position: normalizeWidgetPosition(w.position, entry?.defaultW ?? 4, entry?.defaultH ?? 3),
+                            ...(settings ? { settings } : {})
+                        };
+                    })
                 })
             });
             if (!active.current) return;
@@ -300,8 +336,9 @@ function ScopedDashboardPage() {
     }, [widgets, isLayoutLocked]);
 
     const addWidget = (key: string) => {
-        if (isLayoutLocked) return;
+        if (isLayoutLocked || widgets.length >= MAX_DASHBOARD_WIDGETS) return;
         const entry = WidgetRegistry[key];
+        if (!entry) return;
         const cols = DASHBOARD_COLS[currentBreakpoint as keyof typeof DASHBOARD_COLS] || DASHBOARD_COLS.lg;
         const defaultSize = getDeviceAwareWidgetSize(entry.defaultW, entry.defaultH, currentBreakpoint, cols);
         const nextPosition = findNextWidgetPosition(widgets, defaultSize.w, defaultSize.h, cols);

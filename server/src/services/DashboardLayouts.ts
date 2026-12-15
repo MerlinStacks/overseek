@@ -9,7 +9,7 @@ function json(value: unknown, depth = 0): boolean {
 }
 export const layoutSchema = z.object({ version: z.string().datetime(), widgets: z.array(z.object({
     widgetKey: z.enum(keys), position: z.object({ x: z.number().int().min(0).max(11), y: z.number().int().min(0).max(2000), w: z.number().int().min(1).max(12), h: z.number().int().min(1).max(100) }).strict().refine(position => position.x + position.w <= 12),
-    settings: z.record(z.string(), z.unknown()).refine(value => json(value) && JSON.stringify(value).length <= 10000).optional(),
+    settings: z.record(z.string(), z.unknown()).refine(value => json(value) && JSON.stringify(value).length <= 10000).nullish().transform(value => value ?? undefined),
 }).strict()).max(50) }).strict();
 export class LayoutConflict extends Error {}
 export async function readDashboardLayout(userId: string, accountId: string) {

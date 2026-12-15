@@ -239,6 +239,7 @@ function ScopedDesignerProperties({ items, selectedId, onUpdateItem, onDeleteIte
                                     <textarea aria-label="Business Details"
                                         className="w-full text-sm border border-slate-200 rounded-xl shadow-xs focus:border-[var(--primary-color)] focus:ring-2 focus:ring-[var(--focus-color)] p-3 resize-none transition-all"
                                         rows={5}
+                                        maxLength={20000}
                                         placeholder={"Company Name\n123 Street Address\nCity, State ZIP\nABN: 12 345 678 901\nPh: (02) 1234 5678"}
                                         value={selectedItem.businessDetails || ''}
                                         onChange={e => onUpdateItem({ businessDetails: e.target.value })}
@@ -265,8 +266,9 @@ function ScopedDesignerProperties({ items, selectedId, onUpdateItem, onDeleteIte
                                     <textarea aria-label="Text content"
                                         className="w-full text-sm border border-slate-200 rounded-xl shadow-xs focus:border-[var(--primary-color)] focus:ring-2 focus:ring-[var(--focus-color)] p-3 resize-none transition-all"
                                         rows={6}
+                                        maxLength={20000}
                                         placeholder="Enter your text content..."
-                                        value={selectedItem.content}
+                                        value={selectedItem.content || ''}
                                         onChange={e => onUpdateItem({ content: e.target.value })}
                                     />
                                 </div>
@@ -451,6 +453,7 @@ function ScopedDesignerProperties({ items, selectedId, onUpdateItem, onDeleteIte
                                     <label className="block text-xs font-semibold text-slate-600 mb-2">Pay URL (supports placeholders)</label>
                                     <input aria-label="Pay URL"
                                         className="w-full text-sm border border-slate-200 rounded-xl shadow-xs focus:border-[var(--primary-color)] focus:ring-2 focus:ring-[var(--focus-color)] p-3 transition-all"
+                                        maxLength={20000}
                                         placeholder="https://pay.example.com/invoice/{{invoice.number}}"
                                         value={selectedItem.content || ''}
                                         onChange={(e) => onUpdateItem({ content: e.target.value })}
@@ -478,8 +481,9 @@ function ScopedDesignerProperties({ items, selectedId, onUpdateItem, onDeleteIte
                                     <textarea aria-label="Footer content"
                                         className="w-full text-sm border border-slate-200 rounded-xl shadow-xs focus:border-[var(--primary-color)] focus:ring-2 focus:ring-[var(--focus-color)] p-3 resize-none transition-all"
                                         rows={4}
+                                        maxLength={20000}
                                         placeholder="Enter footer text (e.g., Thank you for your business)..."
-                                        value={selectedItem.content}
+                                        value={selectedItem.content || ''}
                                         onChange={e => onUpdateItem({ content: e.target.value })}
                                     />
                                 </div>

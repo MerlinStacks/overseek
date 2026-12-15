@@ -1,9 +1,19 @@
 import { z } from 'zod';
 import { prisma } from '../utils/prisma';
 const id = z.string().trim().min(1).max(200), name = z.string().trim().min(1).max(100);
-const mappingSchema = z.object({ productTag: name.optional(), productTags: z.array(name).max(100).optional(), orderTag: name, enabled: z.boolean(), color: z.string().regex(/^#[a-fA-F0-9]{6}$/).optional() }).strict().refine(row => !!row.productTag || !!row.productTags?.length, 'At least one product tag required');
+const optionalColor = z.preprocess(
+    value => (value === null || (typeof value === 'string' && value.trim() === '')) ? undefined : value,
+    z.string().regex(/^#[a-fA-F0-9]{6}$/).optional()
+);
+const mappingFields = { productTag: name.optional(), productTags: z.array(name).max(100).optional(), orderTag: name, enabled: z.boolean(), color: optionalColor };
+const mappingSchema = z.object(mappingFields).strict().refine(row => !!row.productTag || !!row.productTags?.length, 'At least one product tag required');
+const persistedMappingSchema = z.object(mappingFields).refine(row => !!row.productTag || !!row.productTags?.length, 'At least one product tag required');
+const productTagsSchema = z.object({
+    tags: z.array(z.object({ name }).passthrough()).max(500).nullish().transform(value => value ?? [])
+}).passthrough();
 export type TagMapping = z.infer<typeof mappingSchema>;
 const schema = z.array(mappingSchema).max(500);
+const persistedSchema = z.array(persistedMappingSchema).max(500);
 export const tagMappingsWriteSchema = z.object({ mappings: schema, version: z.string().datetime() }).strict();
 const fail = (message: string, statusCode = 409) => Object.assign(new Error(message), { statusCode });
 export function validateOrderTags(value: unknown): string[] {
@@ -16,7 +26,7 @@ export function mergeOrderTags(...groups: unknown[]): string[] {
     return [...result.values()];
 }
 function normalize(value: unknown): TagMapping[] {
-    return schema.parse(value).map(row => ({ orderTag: row.orderTag, enabled: row.enabled, ...(row.color ? { color: row.color } : {}), productTags: [...new Map([...(row.productTags || []), ...(row.productTag ? [row.productTag] : [])].map(tag => [tag.toLowerCase(), tag])).values()] }));
+    return persistedSchema.parse(value).map(row => ({ orderTag: row.orderTag, enabled: row.enabled, ...(row.color ? { color: row.color } : {}), productTags: [...new Map([...(row.productTags || []), ...(row.productTag ? [row.productTag] : [])].map(tag => [tag.toLowerCase(), tag])).values()] }));
 }
 export class OrderTaggingService {
     static async getTagMappingSnapshot(accountId: string) {
@@ -58,7 +68,7 @@ export class OrderTaggingService {
         const products = await prisma.wooProduct.findMany({ where: { accountId, wooId: { in: ids } }, select: { wooId: true, rawData: true }, orderBy: { wooId: 'asc' }, take: 2001 });
         if (products.length !== ids.length || new Set(products.map(row => row.wooId)).size !== ids.length) throw fail('Product tag coverage unavailable; existing tags must be preserved');
         const productsById = new Map(products.map(product => {
-            const raw = z.object({ tags: z.array(z.object({ name }).passthrough()).max(500) }).passthrough().parse(product.rawData);
+            const raw = productTagsSchema.parse(product.rawData ?? {});
             return [product.wooId, raw.tags.flatMap(tag => [...(lookup.get(tag.name.toLowerCase()) || [])])];
         }));
         for (const order of parsed) result.set(order.id, mergeOrderTags(...order.line_items.filter(item => item.product_id > 0).map(item => productsById.get(item.product_id) || [])));
@@ -73,7 +83,7 @@ export class OrderTaggingService {
         const products = await prisma.wooProduct.findMany({ where: { accountId }, select: { rawData: true }, orderBy: { id: 'asc' }, take: 5001 });
         const tags = new Set<string>();
         for (const product of products.slice(0, 5000)) {
-            const raw = z.object({ tags: z.array(z.object({ name }).passthrough()).max(500) }).passthrough().parse(product.rawData);
+            const raw = productTagsSchema.parse(product.rawData ?? {});
             for (const tag of raw.tags) tags.add(tag.name);
             if (tags.size > 10000) throw fail('Catalog tag limit exceeded');
         }

@@ -20,3 +20,14 @@ it('clears selection/drafts on account change and ignores late mutation callback
     m.account = { id: 'b' }; view.rerender(<PoliciesPage />); await act(async () => resolve({ ok: true, json: async () => row })); expect(screen.queryByDisplayValue('Old account edit')).not.toBeInTheDocument(); expect(screen.getByText('Select a document or prompt.')).toBeInTheDocument();
 });
 it('does not offer mutation controls without management permission', async () => { m.manage = false; render(<PoliciesPage />); fireEvent.click(await screen.findByText('Document A')); expect(screen.queryByRole('button', { name: 'Save' })).not.toBeInTheDocument(); expect(screen.getByLabelText('Title')).toBeDisabled(); });
+it('keeps valid policies accessible when a legacy policy exceeds save bounds or another row is malformed', async () => {
+    const oversized = { ...row, id: 'p-long', title: 'T'.repeat(250) };
+    m.fetch.mockImplementation(async (url: string) => ({ ok: true, json: async () => url.includes('ai-prompts') ? [] : { items: [row, oversized, { bad: true }], nextCursor: null } }));
+    render(<PoliciesPage />);
+    expect(await screen.findByText('Document A')).toBeInTheDocument();
+    expect(screen.getByText('T'.repeat(250))).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('1 legacy policy on this page could not be displayed.');
+    fireEvent.click(screen.getByText('T'.repeat(250)));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('Title must be 200 characters or fewer');
+});

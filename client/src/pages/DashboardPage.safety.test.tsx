@@ -29,3 +29,22 @@ it('pauses after a conflicted save without discarding local edits', async () => 
     render(<DashboardPage />); fireEvent.click(await screen.findByRole('button', { name: 'Unlock layout editing' })); vi.useFakeTimers(); await add();
     await act(async () => { await vi.advanceTimersByTimeAsync(2001); }); expect(screen.getByRole('alert')).toHaveTextContent(/automatic saving is paused/); expect(screen.getByText('Sales widget')).toBeInTheDocument();
 });
+it('normalizes legacy null settings, extra position keys, and unknown widget keys on load and save', async () => {
+    m.request.mockImplementation(async (_url, options) => options.method === 'GET' ? {
+        updatedAt: oldVersion,
+        widgets: [
+            { id: 'w1', widgetKey: 'total-sales', position: { x: 10, y: 0, w: 6, h: 3, i: 'w1', static: false }, settings: null },
+            { id: 'w-retired', widgetKey: 'retired-widget', position: { x: 0, y: 0, w: 4, h: 3 }, settings: null },
+        ],
+    } : { updatedAt: '2026-10-21T00:00:01.000Z' });
+    render(<DashboardPage />);
+    expect(await screen.findByText('Sales widget')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Unlock layout editing' }));
+    vi.useFakeTimers();
+    await add();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2001); });
+    const post = m.request.mock.calls.find(([, options]) => options.method === 'POST');
+    const body = JSON.parse(post![1].body);
+    expect(body.widgets).toHaveLength(2);
+    expect(body.widgets[0]).toEqual({ widgetKey: 'total-sales', position: { x: 10, y: 0, w: 2, h: 3 } });
+});

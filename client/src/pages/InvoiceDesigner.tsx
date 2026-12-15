@@ -5,7 +5,15 @@ import { useAccount } from '../context/AccountContext';
 import { useAuth } from '../context/AuthContext';
 import { Save, ArrowLeft, Loader2, CheckCircle, AlertCircle, X, FileText, Eye, ChevronDown, FileStack, File, Download, Printer, Settings2, History, RotateCcw } from 'lucide-react';
 import { api } from '../services/api';
-import { generateId } from './invoiceUtils';
+import {
+    generateId,
+    getNextLayoutY,
+    INVOICE_ITEM_TYPES,
+    MAX_INVOICE_GRID_Y,
+    MAX_INVOICE_ITEMS,
+    MAX_INVOICE_ROW_CHILDREN,
+    normalizeInvoiceTemplateData,
+} from './invoiceUtils';
 import { generateInvoicePDF } from '../utils/InvoiceGenerator';
 import {
     DEFAULT_INVOICE_TEMPLATE_SETTINGS,
@@ -101,9 +109,10 @@ function parseTemplateLayout(layoutInput: InvoiceTemplateRecord['layout']): { gr
     }
 
     const layoutObj = parsed as { grid?: unknown; items?: unknown; settings?: unknown };
+    const normalized = normalizeInvoiceTemplateData(layoutObj.grid, layoutObj.items);
     return {
-        grid: Array.isArray(layoutObj.grid) ? (layoutObj.grid as LayoutItem[]) : [],
-        items: Array.isArray(layoutObj.items) ? (layoutObj.items as DesignerItem[]) : [],
+        grid: normalized.grid,
+        items: normalized.items,
         settings: (layoutObj.settings && typeof layoutObj.settings === 'object') ? (layoutObj.settings as Partial<TemplateSettings>) : {},
     };
 }
@@ -266,6 +275,7 @@ export function InvoiceDesigner() {
     };
 
     const addItem = (type: string, parentRowId?: string) => {
+        if (!INVOICE_ITEM_TYPES.has(type)) return;
         const newItemId = generateId();
         let w = 6;
         let h = 2;
@@ -311,13 +321,18 @@ export function InvoiceDesigner() {
             initialItem.children = [];
         }
 
-        const parentRow = parentRowId
+        const parentRow = parentRowId && type !== 'row'
             ? items.find(item => item.id === parentRowId && item.type === 'row')
             : null;
 
         // If adding to a valid parent row, add as a child instead of to the grid
         if (parentRow) {
+            if (items.length >= MAX_INVOICE_ITEMS) return;
+            if ((parentRow.children?.length || 0) >= MAX_INVOICE_ROW_CHILDREN) return;
             setItems(prev => {
+                if (prev.length >= MAX_INVOICE_ITEMS) return prev;
+                const currentParent = prev.find(item => item.id === parentRowId && item.type === 'row');
+                if (!currentParent || (currentParent.children?.length || 0) >= MAX_INVOICE_ROW_CHILDREN) return prev;
                 const newItems = [...prev, initialItem];
                 // Update the parent row's children array
                 return newItems.map(item =>
@@ -327,17 +342,22 @@ export function InvoiceDesigner() {
                 );
             });
         } else {
-            // Add to the grid layout
-            const newLayoutItem = {
-                i: newItemId,
-                x: 0,
-                y: Infinity,
-                w,
-                h,
-                minW: 2,
-                minH: 1
-            };
-            setLayout(prev => [...prev, newLayoutItem]);
+            if (items.length >= MAX_INVOICE_ITEMS || layout.length >= MAX_INVOICE_ITEMS) return;
+            const nextY = getNextLayoutY(layout);
+            if (nextY + h > MAX_INVOICE_GRID_Y) return;
+            // Add to the grid layout with a valid finite integer Y coordinate
+            setLayout(prev => {
+                const resolvedY = Math.min(MAX_INVOICE_GRID_Y - h, getNextLayoutY(prev));
+                return [...prev, {
+                    i: newItemId,
+                    x: 0,
+                    y: resolvedY,
+                    w,
+                    h,
+                    minW: 2,
+                    minH: 1
+                }];
+            });
             setItems(prev => [...prev, initialItem]);
         }
     };
@@ -434,12 +454,15 @@ export function InvoiceDesigner() {
 
         const newRootId = cloneTree(selectedId);
         if (!newRootId) return;
+        if (items.length + newItems.length > MAX_INVOICE_ITEMS || layout.length + newLayouts.length > MAX_INVOICE_ITEMS) return;
 
         const rootLayoutIndex = newLayouts.findIndex(entry => entry.i === newRootId);
         if (rootLayoutIndex >= 0) {
+            const targetY = sourceLayout.y + sourceLayout.h;
+            if (targetY + sourceLayout.h > MAX_INVOICE_GRID_Y) return;
             newLayouts[rootLayoutIndex] = {
                 ...newLayouts[rootLayoutIndex],
-                y: sourceLayout.y + sourceLayout.h,
+                y: targetY,
             };
         }
 
