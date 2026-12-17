@@ -1,6 +1,6 @@
 import WooCommerceRestApi from "@woocommerce/woocommerce-rest-api";
-import http from 'http';
 import https from 'https';
+import type { AxiosRequestConfig } from 'axios';
 import { prisma } from '../utils/prisma';
 import { Logger } from '../utils/logger';
 import { retryWithBackoff, isCredentialError, isMaintenanceMode, getRetryAfterSeconds } from '../utils/retryWithBackoff';
@@ -52,7 +52,13 @@ interface WooCredentials {
     accountId?: string; // Added for Audit Logging context
 }
 
+export const INVALID_WOO_STORE_URL = 'Use an HTTPS WooCommerce store URL without credentials, query parameters or fragments.';
 
+export function parseWooStoreUrl(value: string): URL | null {
+    if (typeof value !== 'string') return null;
+    const url = URL.parse(value);
+    return url?.protocol === 'https:' && !url.username && !url.password && !/[?#]/.test(url.href) ? url : null;
+}
 
 export class WooService {
     private api: WooCommerceRestApi;
@@ -64,7 +70,7 @@ export class WooService {
     private url: string;
     private consumerKey: string;
     private consumerSecret: string;
-    private axiosConfig: any;
+    private axiosConfig: AxiosRequestConfig;
     private wpApis = new Map<string, WooCommerceRestApi>();
 
     /**
@@ -141,17 +147,20 @@ export class WooService {
     }
 
     constructor(creds: WooCredentials) {
+        // Even with queryStringAuth disabled, the SDK signs plain HTTP requests in the URL.
+        const url = parseWooStoreUrl(creds.url);
+        if (!url) throw new Error(INVALID_WOO_STORE_URL);
+
         this.accountId = creds.accountId;
-        this.url = creds.url;
+        this.url = url.href.replace(/\/$/, '');
         this.consumerKey = creds.consumerKey;
         this.consumerSecret = creds.consumerSecret;
 
-        // Extract hostname for SNI
-        const urlObj = new URL(creds.url);
-
         this.axiosConfig = {
-            httpsAgent: WooService.getAgent(urlObj.hostname),
+            httpsAgent: WooService.getAgent(url.hostname),
             timeout: getWooRequestTimeoutMs(),
+            // Require the canonical HTTPS store URL so credentials never follow redirects.
+            maxRedirects: 0,
             // Prevent OOM when a WooCommerce store returns pathologically large
             // JSON payloads (e.g. products with huge meta_data). Axios buffers
             // the entire response body into memory before JSON.parse().
@@ -159,20 +168,24 @@ export class WooService {
             maxBodyLength: 50 * 1024 * 1024,    // 50MB
         };
 
-        this.api = new WooCommerceRestApi({
-            url: creds.url,
-            consumerKey: creds.consumerKey,
-            consumerSecret: creds.consumerSecret,
-            version: "wc/v3",
-            queryStringAuth: true, // Useful for some hosting providers
-            axiosConfig: this.axiosConfig
-        });
+        this.api = this.createApi('wc/v3');
 
         // Detect Demo Mode (Strictly for the demo domain only)
         // if (creds.url.includes("demo.overseek.com") || creds.url.includes("example.com")) {
         //     this.isDemo = true;
         //     console.log("[WooService] Demo Mode Activated for URL:", creds.url);
         // }
+    }
+
+    private createApi(version: 'wc/v3' | 'wp/v2' | 'overseek/v1', config?: AxiosRequestConfig): WooCommerceRestApi {
+        return new WooCommerceRestApi({
+            url: this.url,
+            consumerKey: this.consumerKey,
+            consumerSecret: this.consumerSecret,
+            version: version as any,
+            queryStringAuth: false,
+            axiosConfig: { ...this.axiosConfig, ...config },
+        });
     }
 
     static async forAccount(accountId: string) {
@@ -238,7 +251,7 @@ export class WooService {
      * Uses exponential backoff with jitter for rate limits and network errors.
      * Detects credential revocation (401/403) and marks account for reconnection.
      */
-    private async requestWithRetry(method: 'get' | 'post' | 'put' | 'delete', endpoint: string, params: any = {}): Promise<any> {
+    private async requestWithRetry(method: 'get' | 'post' | 'put' | 'delete', endpoint: string, params: any = {}, maxRetries = this.maxRetries): Promise<any> {
         try {
             return await retryWithBackoff(
                 async () => {
@@ -252,7 +265,7 @@ export class WooService {
                     };
                 },
                 {
-                    maxRetries: this.maxRetries,
+                    maxRetries,
                     baseDelayMs: 1000,
                     context: `WooCommerce:${endpoint}`
                 }
@@ -429,17 +442,16 @@ export class WooService {
 
     async uploadProductVideo(file: { filename: string; mimetype: string; buffer: Buffer }) {
         const endpoint = new URL(`${this.url.replace(/\/$/, '')}/wp-json/overseek/v1/media/product-video`);
-        endpoint.searchParams.set('consumer_key', this.consumerKey);
-        endpoint.searchParams.set('consumer_secret', this.consumerSecret);
+        const credentials = Buffer.from(`${this.consumerKey}:${this.consumerSecret}`, 'utf8').toString('base64');
 
         // Uploads are intentionally not retried: a lost response after WordPress
         // creates the attachment could otherwise create duplicate media items.
         return new Promise<any>((resolve, reject) => {
-            const transport = endpoint.protocol === 'https:' ? https : http;
-            const request = transport.request(endpoint, {
+            const request = https.request(endpoint, {
                 method: 'POST',
-                ...(endpoint.protocol === 'https:' ? { agent: WooService.getAgent(endpoint.hostname) } : {}),
+                agent: this.axiosConfig.httpsAgent,
                 headers: {
+                    Authorization: `Basic ${credentials}`,
                     'Content-Type': file.mimetype,
                     'Content-Length': file.buffer.length,
                     'X-Overseek-Filename': encodeURIComponent(file.filename),
@@ -475,7 +487,6 @@ export class WooService {
 
     /** On-demand discovery: no retries, redirects, credential probes or configuration writes. */
     async getDeliveryDiscovery(resource: 'capabilities' | 'shipping-methods'): Promise<unknown> {
-        if (new URL(this.url).protocol !== 'https:') throw new Error('Delivery discovery requires HTTPS for private header credentials');
         return this.deliveryRequest(resource);
     }
 
@@ -494,10 +505,8 @@ export class WooService {
      * not a compare-and-decrement guarantee; native apply still owns replay. */
     async getGuardedStockOwner(productWooId: number, stockOwnerWooId: number): Promise<unknown> {
         if (!this.accountId) throw new Error('Account context required');
-        const api = new WooCommerceRestApi({
-            url: this.url, consumerKey: this.consumerKey, consumerSecret: this.consumerSecret,
-            version: 'wc/v3', queryStringAuth: true,
-            axiosConfig: { ...this.axiosConfig, timeout: 10_000, signal: AbortSignal.timeout(10_000), maxRedirects: 0, maxContentLength: 1024 * 1024 },
+        const api = this.createApi('wc/v3', {
+            timeout: 10_000, signal: AbortSignal.timeout(10_000), maxContentLength: 1024 * 1024,
         });
         const path = stockOwnerWooId === productWooId ? `products/${productWooId}` : `products/${productWooId}/variations/${stockOwnerWooId}`;
         return (await api.get(path)).data;
@@ -515,40 +524,28 @@ export class WooService {
 
     private async deliveryRequest(resource: string, input?: object, maxBodyLength = 1024 * 1024, timeoutMs = 10_000): Promise<unknown> {
         if (!this.accountId) throw new Error('Account context required');
-        const api = new WooCommerceRestApi({
-            url: this.url,
-            consumerKey: this.consumerKey,
-            consumerSecret: this.consumerSecret,
-            version: 'overseek/v1' as any,
-            queryStringAuth: !['capabilities', 'shipping-methods'].includes(resource),
-            axiosConfig: {
-                ...this.axiosConfig,
-                // The Woo client shallowly replaces its headers with axiosConfig.headers.
-                // Preserve JSON headers or WordPress get_json_params() sees no body.
-                headers: { Accept: 'application/json', 'Content-Type': 'application/json;charset=utf-8', 'X-Overseek-Account-Id': this.accountId },
-                timeout: Math.max(1, Math.min(10_000, Math.trunc(timeoutMs))),
-                signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, Math.trunc(timeoutMs)))),
-                maxRedirects: 0,
-                maxContentLength: 1024 * 1024,
-                maxBodyLength,
-            },
+        const api = this.createApi('overseek/v1', {
+            // The Woo client shallowly replaces its headers with axiosConfig.headers.
+            // Preserve JSON headers or WordPress get_json_params() sees no body.
+            headers: { Accept: 'application/json', 'Content-Type': 'application/json;charset=utf-8', 'X-Overseek-Account-Id': this.accountId },
+            timeout: Math.max(1, Math.min(10_000, Math.trunc(timeoutMs))),
+            signal: AbortSignal.timeout(Math.max(1, Math.min(10_000, Math.trunc(timeoutMs)))),
+            maxContentLength: 1024 * 1024,
+            maxBodyLength,
         });
         return (await (input ? api.post(`delivery-estimates/${resource}`, input) : api.get(`delivery-estimates/${resource}`))).data;
     }
 
-    private getWpApi(version: 'wp/v2' | 'overseek/v1'): WooCommerceRestApi {
-        let wpApi = this.wpApis.get(version);
+    private getWpApi(version: 'wp/v2' | 'overseek/v1', method: 'get' | 'post' | 'put'): WooCommerceRestApi {
+        // Public WordPress content reads need no credentials. WordPress can
+        // otherwise mistake a Woo key for an invalid Application Password login.
+        const isPublicRead = version === 'wp/v2' && method === 'get';
+        const cacheKey = isPublicRead ? 'wp/v2/public' : version;
+        let wpApi = this.wpApis.get(cacheKey);
         if (wpApi) return wpApi;
 
-        wpApi = new WooCommerceRestApi({
-            url: this.url,
-            consumerKey: this.consumerKey,
-            consumerSecret: this.consumerSecret,
-            version: version as any,
-            queryStringAuth: true,
-            axiosConfig: this.axiosConfig
-        });
-        this.wpApis.set(version, wpApi);
+        wpApi = this.createApi(version, isPublicRead ? { auth: undefined } : undefined);
+        this.wpApis.set(cacheKey, wpApi);
         return wpApi;
     }
 
@@ -556,7 +553,7 @@ export class WooService {
         try {
             return await retryWithBackoff(
                 async () => {
-                    const response = await this.getWpApi(version)[method](endpoint, params);
+                    const response = await this.getWpApi(version, method)[method](endpoint, params);
                     return {
                         data: response.data,
                         total: parseInt(response.headers['x-wp-total'] || '0', 10),
@@ -1089,9 +1086,9 @@ export class WooService {
         return response.data;
     }
 
-    async getSystemStatus() {
+    async getSystemStatus(maxRetries = this.maxRetries) {
         if (this.isDemo) return Promise.resolve({ environment: { version: "8.0.0" } });
-        return this.requestWithRetry('get', 'system_status');
+        return this.requestWithRetry('get', 'system_status', {}, maxRetries);
     }
 
     /**

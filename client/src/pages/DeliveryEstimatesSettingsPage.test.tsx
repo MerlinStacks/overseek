@@ -41,7 +41,11 @@ describe('simple delivery settings', () => {
     });
     afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
     const toggle = () => screen.getByRole('switch', { name: 'Delivery estimates' });
-    const loaded = async () => { await screen.findByLabelText('Daily cutoff'); await waitFor(() => expect(screen.queryByText('Loading shipping methods…')).not.toBeInTheDocument()); };
+    const loaded = async () => {
+        await screen.findByLabelText('Daily cutoff');
+        if (canEdit) await waitFor(() => expect(discoveryRequest).toHaveBeenCalled());
+        await waitFor(() => expect(screen.queryByText('Loading shipping methods…')).not.toBeInTheDocument());
+    };
 
     it('shows one page with an on/off control and only everyday settings', async () => {
         render(<DeliveryEstimatesSettingsPage />); await loaded();
@@ -165,7 +169,7 @@ describe('simple delivery settings', () => {
             { methodId: 'wbs', instanceId: 8, zoneId: 2, zoneName: 'Australia', title: 'Express', enabled: true, provider: 'weight_based' },
         ] }));
         render(<DeliveryEstimatesSettingsPage />); await loaded();
-        const min = screen.getByLabelText('Express minimum days');
+        const min = await screen.findByLabelText('Express minimum days');
         const max = screen.getByLabelText('Express maximum days');
         expect(min).toHaveValue(null); expect(max).toHaveValue(null);
         expect(screen.getByLabelText('Show estimates for Express')).not.toBeChecked();

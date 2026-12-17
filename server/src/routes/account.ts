@@ -9,7 +9,7 @@ import { prisma } from '../utils/prisma';
 import { Logger } from '../utils/logger';
 import { IndexingService } from '../services/search/IndexingService';
 import { GoldPriceService } from '../services/GoldPriceService';
-import { WooService } from '../services/woo';
+import { INVALID_WOO_STORE_URL, parseWooStoreUrl, WooService } from '../services/woo';
 import { OrderTaggingService } from '../services/OrderTaggingService';
 import { AuditService, AuditActions } from '../services/AuditService';
 import { seedDefaultBlockRules } from '../services/tracking/CrawlerService';
@@ -47,6 +47,9 @@ const accountRoutes: FastifyPluginAsync = async (fastify) => {
 
             if (!name || !wooUrl || !wooConsumerKey || !wooConsumerSecret) {
                 return reply.code(400).send({ error: 'Missing required fields' });
+            }
+            if (!parseWooStoreUrl(wooUrl)) {
+                return reply.code(400).send({ error: INVALID_WOO_STORE_URL });
             }
 
             const validUser = await prisma.user.findUnique({ where: { id: userId } });
@@ -123,7 +126,13 @@ const accountRoutes: FastifyPluginAsync = async (fastify) => {
             if (typeof name === 'string') data.name = name.trim();
             if (typeof domain === 'string') data.domain = domain.trim();
             if (typeof sitemapUrl === 'string') data.sitemapUrl = sitemapUrl.trim();
-            if (typeof wooUrl === 'string') data.wooUrl = wooUrl.trim();
+            if (typeof wooUrl === 'string') {
+                const storeUrl = wooUrl.trim();
+                if (storeUrl && !parseWooStoreUrl(storeUrl)) {
+                    return reply.code(400).send({ error: INVALID_WOO_STORE_URL });
+                }
+                data.wooUrl = storeUrl;
+            }
             if (typeof wooConsumerKey === 'string' && wooConsumerKey.trim()) data.wooConsumerKey = wooConsumerKey.trim();
             if (typeof openRouterApiKey === 'string' && openRouterApiKey.trim()) data.openRouterApiKey = openRouterApiKey.trim();
             if (typeof aiModel === 'string') data.aiModel = aiModel.trim();

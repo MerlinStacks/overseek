@@ -14,7 +14,7 @@ import { Logger } from '../utils/logger';
 import { requireAuthFastify } from '../middleware/auth';
 import { AnomalyDetection } from '../services/analytics/AnomalyDetection';
 import { redisClient } from '../utils/redis';
-import WooCommerceRestApi from '@woocommerce/woocommerce-rest-api';
+import { WooService } from '../services/woo';
 
 /** Health status levels */
 type HealthLevel = 'healthy' | 'warning' | 'critical';
@@ -254,17 +254,14 @@ async function getStoreHealth(accountId: string): Promise<StatusSection> {
             }
         }
 
-        // Perform actual health check
-        const woo = new WooCommerceRestApi({
-            url: account.wooUrl,
-            consumerKey: account.wooConsumerKey,
-            consumerSecret: account.wooConsumerSecret,
-            version: 'wc/v3',
-        });
-
         try {
+            const woo = new WooService({
+                url: account.wooUrl,
+                consumerKey: account.wooConsumerKey,
+                consumerSecret: account.wooConsumerSecret,
+            });
             const startTime = Date.now();
-            const response = await woo.get('system_status');
+            const response = await woo.getSystemStatus(0);
             const responseTime = Date.now() - startTime;
 
             const systemStatus = response.data;

@@ -118,7 +118,7 @@ describe('delivery discovery transport and response validation', () => {
     });
     it('requires HTTPS rather than putting discovery credentials in a URL', async () => {
         mocks.account.mockResolvedValue({ id: 'a', wooUrl: 'http://a.example.com', wooConsumerKey: 'key', wooConsumerSecret: 'secret' });
-        await expect(discoverShippingMethods('a')).rejects.toMatchObject({ code: 'DELIVERY_DISCOVERY_UPSTREAM_ERROR' });
+        await expect(discoverShippingMethods('a')).rejects.toMatchObject({ code: 'DELIVERY_DISCOVERY_UNAVAILABLE' });
         expect(mocks.get).not.toHaveBeenCalled();
     });
     it('retains actual observed option IDs and rejects overbound or malformed observations', async () => {

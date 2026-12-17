@@ -3,7 +3,7 @@
  */
 
 import { FastifyPluginAsync } from 'fastify';
-import { WooService } from '../services/woo';
+import { INVALID_WOO_STORE_URL, parseWooStoreUrl, WooService } from '../services/woo';
 import { requireAuthFastify } from '../middleware/auth';
 import { Logger } from '../utils/logger';
 import { getRouteAccountIdOrReply } from './routeHelpers';
@@ -27,6 +27,9 @@ const wooRoutes: FastifyPluginAsync = async (fastify) => {
                     success: false,
                     error: 'Store URL, Consumer Key, and Consumer Secret are all required.'
                 });
+            }
+            if (!parseWooStoreUrl(wooUrl)) {
+                return reply.code(400).send({ success: false, error: INVALID_WOO_STORE_URL });
             }
 
             try {
@@ -149,6 +152,9 @@ const wooRoutes: FastifyPluginAsync = async (fastify) => {
 
             let woo;
             if (wooUrl && wooConsumerKey && wooConsumerSecret) {
+                if (!parseWooStoreUrl(wooUrl)) {
+                    return reply.code(400).send({ error: INVALID_WOO_STORE_URL });
+                }
                 try {
                     await assertSafeOutboundUrl(String(wooUrl));
                 } catch (urlError: any) {
