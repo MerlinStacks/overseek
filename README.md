@@ -10,6 +10,7 @@
   <img src="https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white" alt="Docker Ready">
   <img src="https://img.shields.io/badge/PWA-ready-5A0FC8?logo=pwa&logoColor=white" alt="PWA Ready">
   <img src="https://img.shields.io/badge/WooCommerce-connected-96588A?logo=woocommerce&logoColor=white" alt="WooCommerce Connected">
+  <a href="docs/PRISMA_MIGRATION_ISSUES.md"><img src="https://img.shields.io/badge/docs-migration_guide-4CAF50?logo=readme&logoColor=white" alt="Migration Guide"></a>
 </p>
 
 ## Screenshots
