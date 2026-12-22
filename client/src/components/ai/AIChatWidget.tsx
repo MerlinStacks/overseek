@@ -1,10 +1,10 @@
-import { useState, useRef, useEffect, useMemo, memo } from 'react';
+import { useState, useRef, useEffect, useMemo, memo, lazy, Suspense } from 'react';
 import { Bot, Send, Loader2, Sparkles, ChevronDown, BarChart2, TrendingUp, Users, Search, DollarSign } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useAccount } from '../../context/AccountContext';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+
+const AnalystMessage = lazy(() => import('./AnalystMessage'));
 
 interface Message {
     id: string;
@@ -174,9 +174,9 @@ function AccountAIChat() {
                                     }`}>
 
                                     <div className={`prose prose-sm max-w-none ${msg.role === 'user' ? 'prose-invert' : 'prose-slate'}`}>
-                                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                                            {msg.content}
-                                        </ReactMarkdown>
+                                        <Suspense fallback={msg.content}>
+                                            <AnalystMessage>{msg.content}</AnalystMessage>
+                                        </Suspense>
                                     </div>
 
                                     {/* Sources / Context Data */}

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import inventoryHealth from '../../../packages/overseek-core/test-fixtures/inventory-health.v1.json';
 const db = vi.hoisted(() => ({ settings: vi.fn(), orders: vi.fn(), products: vi.fn(), variants: vi.fn(), send: vi.fn() }));
 vi.mock('../utils/prisma', () => ({ prisma: { inventorySettings: { findUnique: db.settings }, wooOrder: { findMany: db.orders }, wooProduct: { findMany: db.products }, productVariation: { findMany: db.variants } } }));
 vi.mock('./EmailService', () => ({ EmailService: class { sendEmail = db.send; } }));
@@ -10,6 +11,13 @@ beforeEach(() => {
     vi.resetAllMocks(); db.settings.mockResolvedValue(null); db.orders.mockResolvedValue([]); db.products.mockResolvedValue([product]); db.variants.mockResolvedValue([]);
 });
 describe('inventory health accuracy', () => {
+    it('matches the SDK v1 contract for parent and variation stock', async () => {
+        const parent = { ...product, name: 'Shirt', manageStock: true };
+        db.products.mockResolvedValue([parent]);
+        db.orders.mockResolvedValue([{ rawData: { line_items: [{ product_id: 10, variation_id: 11, quantity: 60 }] } }]);
+        db.variants.mockResolvedValue([{ wooId: 11, stockQuantity: 8, product: parent, sku: 'BLUE' }]);
+        expect(await checkInventoryHealth('tenant')).toEqual(inventoryHealth);
+    });
     it('uses each variation sales rather than assigning all parent sales to every variation', async () => {
         db.orders.mockResolvedValue([{ rawData: { line_items: [{ product_id: 10, variation_id: 11, quantity: 60 }, { product_id: 10, variation_id: 12, quantity: 1 }] } }]);
         db.variants.mockResolvedValue([11, 12, 13].map(wooId => ({ wooId, stockQuantity: 10, product, sku: `${wooId}` })));

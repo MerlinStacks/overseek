@@ -1,4 +1,5 @@
 import { FastifyPluginAsync } from 'fastify';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { requireAuthFastify } from '../middleware/auth';
 import { isAccountFeatureEnabled } from '../utils/accountFeatures';
@@ -7,6 +8,10 @@ import { Logger } from '../utils/logger';
 import { QueueFactory, QUEUES } from '../services/queue/QueueFactory';
 import { getFeedFieldLengthError } from '../utils/feedFieldLimits';
 import { getFeedHealth } from '../services/feedHealth';
+
+function bulkJobPrefix(accountId: string, channel: string) {
+    return `feed_optimize-${Buffer.from(JSON.stringify([accountId, channel])).toString('base64url')}-`;
+}
 
 const paramsSchema = z.object({
     channel: z.string().min(1),
@@ -392,7 +397,7 @@ const feedsRoutes: FastifyPluginAsync = async (fastify) => {
                 }
 
                 const queue = QueueFactory.getQueue(QUEUES.FEED_OPTIMIZE);
-                const jobId = `feed_optimize:${accountId}:${parsedChannel}:${Date.now()}`;
+                const jobId = bulkJobPrefix(accountId, parsedChannel) + randomUUID();
                 await queue.add(
                     'feed-optimize-bulk',
                     { accountId, channel: parsedChannel, fields, rows, sharedDescriptions },
@@ -500,7 +505,7 @@ const feedsRoutes: FastifyPluginAsync = async (fastify) => {
             const accountId = request.accountId!;
             const { channel, jobId } = z.object({ channel: z.string().min(1), jobId: z.string().min(1) }).parse(request.params);
             const parsedChannel = FeedMappingService.parseChannel(channel);
-            const prefix = `feed_optimize:${accountId}:${parsedChannel}:`;
+            const prefix = bulkJobPrefix(accountId, parsedChannel);
             if (!jobId.startsWith(prefix)) {
                 return reply.code(403).send({ error: 'Invalid job for account/channel' });
             }
@@ -508,6 +513,9 @@ const feedsRoutes: FastifyPluginAsync = async (fastify) => {
             const queue = QueueFactory.getQueue(QUEUES.FEED_OPTIMIZE);
             const job = await queue.getJob(jobId);
             if (!job) return reply.code(404).send({ error: 'Job not found' });
+            if (job.data.accountId !== accountId || job.data.channel !== parsedChannel) {
+                return reply.code(403).send({ error: 'Invalid job for account/channel' });
+            }
 
             const state = await job.getState();
             const progress = job.progress || 0;

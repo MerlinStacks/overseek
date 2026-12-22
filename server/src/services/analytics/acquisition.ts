@@ -1,119 +1,86 @@
 import { prisma } from '../../utils/prisma';
 import { Logger } from '../../utils/logger';
 import { REVENUE_STATUSES } from '../../constants/orderStatus';
+import { Prisma } from '@prisma/client';
+import { reportWindow } from './reportWindow';
+
+type Channel = {
+    channel: string;
+    sessions: number;
+    conversions: number;
+    buyers: number;
+    domainCount: number;
+    domains: string[];
+};
 
 export class AcquisitionAnalytics {
-
-    private static getChannelFromReferrer(referrer?: string | null) {
-        if (!referrer) return 'Direct / None';
-
-        let hostname = referrer.toLowerCase().trim();
-        try {
-            hostname = new URL(hostname.startsWith('http') ? hostname : `https://${hostname}`).hostname;
-        } catch {
-            hostname = hostname.split('/')[0];
-        }
-
-        hostname = hostname.replace(/^www\./, '').replace(/^m\./, '').replace(/^l\./, '').replace(/^lm\./, '');
-
-        if (hostname.includes('facebook.') || hostname === 'fb.com' || hostname === 'fb.me') return 'Facebook';
-        if (hostname.includes('instagram.')) return 'Instagram';
-        if (hostname.includes('google.')) return 'Google';
-        if (hostname.includes('youtube.') || hostname === 'youtu.be') return 'YouTube';
-        if (hostname.includes('tiktok.')) return 'TikTok';
-        if (hostname.includes('bing.')) return 'Bing';
-        if (hostname.includes('yahoo.')) return 'Yahoo';
-        if (hostname.includes('duckduckgo.')) return 'DuckDuckGo';
-        if (hostname.includes('linkedin.')) return 'LinkedIn';
-        if (hostname.includes('twitter.') || hostname === 'x.com' || hostname.includes('t.co')) return 'X / Twitter';
-        if (hostname.includes('pinterest.')) return 'Pinterest';
-        if (hostname.includes('reddit.')) return 'Reddit';
-
-        return hostname;
-    }
 
     /**
      * Get Acquisition Channels (Referrers)
      */
     static async getAcquisitionChannels(accountId: string, startDate?: string, endDate?: string) {
-        try {
-            const dateFilter: any = {};
-            if (startDate) dateFilter.gte = new Date(startDate);
-            if (endDate) dateFilter.lte = new Date(endDate);
-
-            const sessionWhere = {
-                accountId,
-                ...(Object.keys(dateFilter).length > 0 && { lastActiveAt: dateFilter })
-            };
-
-            const [sessions, purchaseEvents] = await Promise.all([
-                prisma.analyticsSession.findMany({
-                    where: sessionWhere,
-                    select: { id: true, referrer: true }
-                }),
-                prisma.analyticsEvent.findMany({
-                    where: {
-                        session: { accountId },
-                        type: 'purchase',
-                        ...(Object.keys(dateFilter).length > 0 && { createdAt: dateFilter })
-                    },
-                    select: {
-                        sessionId: true,
-                        session: { select: { referrer: true } }
-                    }
-                })
-            ]);
-
-            const channels = new Map<string, {
-                channel: string;
-                sessions: number;
-                conversions: number;
-                convertingSessions: Set<string>;
-                domains: Set<string>;
-            }>();
-
-            const ensureChannel = (channel: string) => {
-                if (!channels.has(channel)) {
-                    channels.set(channel, {
-                        channel,
-                        sessions: 0,
-                        conversions: 0,
-                        convertingSessions: new Set(),
-                        domains: new Set()
-                    });
-                }
-                return channels.get(channel)!;
-            };
-
-            for (const session of sessions) {
-                const channel = this.getChannelFromReferrer(session.referrer);
-                const row = ensureChannel(channel);
-                row.sessions++;
-                if (session.referrer) row.domains.add(session.referrer);
-            }
-
-            for (const event of purchaseEvents) {
-                const channel = this.getChannelFromReferrer(event.session?.referrer);
-                const row = ensureChannel(channel);
-                row.conversions++;
-                row.convertingSessions.add(event.sessionId);
-                if (event.session?.referrer) row.domains.add(event.session.referrer);
-            }
-
-            return Array.from(channels.values()).map(row => {
-                const exitedSessions = Math.max(row.sessions - row.convertingSessions.size, 0);
-                return {
-                    channel: row.channel,
-                    sessions: row.sessions,
-                    conversions: row.conversions,
-                    exitRate: row.sessions > 0 ? Math.round((exitedSessions / row.sessions) * 10000) / 100 : 0,
-                    domains: Array.from(row.domains).sort()
-                };
-            }).sort((a, b) => b.sessions - a.sessions).slice(0, 50);
-        } catch (error) {
-            Logger.error('Analytics Channels Error', { error });
-            return [];
-        }
+        const rows = await prisma.$queryRaw<Channel[]>(Prisma.sql`
+            WITH active AS (
+                SELECT s.id, s.referrer
+                FROM "AnalyticsSession" s
+                WHERE s."accountId" = ${accountId} ${reportWindow(Prisma.sql`s."lastActiveAt"`, startDate, endDate)}
+            ), purchases AS (
+                SELECT s.id, s.referrer, count(*) AS sales
+                FROM "AnalyticsEvent" e JOIN "AnalyticsSession" s ON s.id = e."sessionId"
+                WHERE s."accountId" = ${accountId} AND e.type = 'purchase'
+                    ${reportWindow(Prisma.sql`e."createdAt"`, startDate, endDate)}
+                GROUP BY s.id
+            ), activity AS (
+                SELECT NULLIF(COALESCE(a.referrer, p.referrer), '') AS url,
+                    a.id IS NOT NULL AS active, p.sales
+                FROM active a FULL JOIN purchases p USING (id)
+            ), authorities AS (
+                -- Keep one example per authority; count every distinct URL, including
+                -- purchase-only sessions, without collecting all the URLs in an array.
+                SELECT lower(split_part(split_part(split_part(
+                           CASE WHEN starts_with(url, 'https://') THEN substr(url, 9)
+                                WHEN starts_with(url, 'http://') THEN substr(url, 8)
+                                ELSE regexp_replace(trim(url), '^(https?:)?//', '', 'i') END,
+                           '/', 1), '?', 1), '#', 1)) COLLATE "C" AS authority,
+                       count(*) FILTER (WHERE active) AS visits, COALESCE(SUM(sales), 0) AS sales, count(sales) AS buyers,
+                       count(DISTINCT url COLLATE "C") AS urls, min(url COLLATE "C") AS example
+                FROM activity GROUP BY 1
+            ), hosts AS MATERIALIZED (
+                -- Parse port, credentials and mobile subdomains once per authority,
+                -- not once per distinct tracking URL.
+                SELECT *, regexp_replace(split_part(split_part(authority, '@', -1), ':', 1),
+                    '^(www[.])?(m[.])?(l[.])?(lm[.])?', '') AS host
+                FROM authorities
+            ), classified AS (
+                SELECT *, CASE
+                    WHEN host IS NULL OR host = '' THEN 'Direct / None'
+                    WHEN host LIKE '%facebook.%' OR host IN ('fb.com', 'fb.me') THEN 'Facebook'
+                    WHEN host LIKE '%instagram.%' THEN 'Instagram'
+                    WHEN host LIKE '%google.%' THEN 'Google'
+                    WHEN host LIKE '%youtube.%' OR host = 'youtu.be' THEN 'YouTube'
+                    WHEN host LIKE '%tiktok.%' THEN 'TikTok'
+                    WHEN host LIKE '%bing.%' THEN 'Bing'
+                    WHEN host LIKE '%yahoo.%' THEN 'Yahoo'
+                    WHEN host LIKE '%duckduckgo.%' THEN 'DuckDuckGo'
+                    WHEN host LIKE '%linkedin.%' THEN 'LinkedIn'
+                    WHEN host LIKE '%twitter.%' OR host = 'x.com' OR host LIKE '%t.co%' THEN 'X / Twitter'
+                    WHEN host LIKE '%pinterest.%' THEN 'Pinterest'
+                    WHEN host LIKE '%reddit.%' THEN 'Reddit'
+                    ELSE host END AS channel
+                FROM hosts
+            ), ranked AS (
+                SELECT *, row_number() OVER (PARTITION BY channel ORDER BY example) AS pos
+                FROM classified
+            )
+            SELECT channel, SUM(visits)::float8 AS sessions, SUM(sales)::float8 AS conversions,
+                   SUM(buyers)::float8 AS buyers, SUM(urls)::float8 AS "domainCount",
+                   COALESCE(array_agg(left(example, 512) ORDER BY pos) FILTER (WHERE pos <= 20 AND example IS NOT NULL), '{}') AS domains
+            FROM ranked GROUP BY channel ORDER BY sessions DESC, channel LIMIT 50
+        `);
+        return rows.map(({ buyers, ...row }) => ({
+            ...row,
+            exitRate: row.sessions ? Math.round(Math.max(row.sessions - buyers, 0) / row.sessions * 10000) / 100 : 0
+        }));
     }
 
     /**

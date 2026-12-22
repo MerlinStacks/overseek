@@ -33,7 +33,7 @@ const searchRoutes: FastifyPluginAsync = async (fastify) => {
             return results;
         } catch (error) {
             Logger.error('Search failed', { error });
-            return reply.code(500).send({ error: 'Search failed' });
+            return reply.code(503).send({ error: 'Search temporarily unavailable' });
         }
     });
 

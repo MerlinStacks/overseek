@@ -1,4 +1,4 @@
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
@@ -37,7 +37,7 @@ export default defineConfig(({ mode }) => {
                         res.end(JSON.stringify(release));
                     });
                 },
-            },
+            } satisfies Plugin,
             // Auto-version the service worker on each build to bust caches
             // Uses writeBundle hook since public/ files are copied, not transformed
             {
@@ -146,22 +146,24 @@ export default defineConfig(({ mode }) => {
                 include: [/react-grid-layout/, /cookie/, /node_modules/],
                 transformMixedEsModules: true
             },
-            rollupOptions: {
+            rolldownOptions: {
                 // Capacitor is optional (only used in native builds) - don't fail Docker builds
                 external: ['@capacitor/haptics'],
                 output: {
-                    manualChunks: (id) => {
-                        if (id.includes('node_modules')) {
-                            // Split echarts internals so no single charting chunk dominates.
-                            if (id.includes('zrender')) return 'zrender';
-                            if (id.includes('echarts')) return 'echarts';
-                            if (id.includes('jspdf')) return 'pdf';
-                            if (id.includes('react-grid-layout') || id.includes('react-resizable')) return 'grid';
-                            if (id.includes('@xyflow')) return 'flow';
-                            if (id.includes('lexical') || id.includes('@lexical')) return 'editor';
-                            if (id.includes('react-markdown') || id.includes('remark-gfm')) return 'markdown';
-                            if (id.includes('lucide-react')) return 'icons';
-                        }
+                    codeSplitting: {
+                        // Capturing shared dependencies (especially React) in a
+                        // lazy feature chunk makes every route preload it.
+                        includeDependenciesRecursively: false,
+                        groups: [
+                            { name: 'zrender', test: /node_modules\/zrender\// },
+                            { name: 'echarts', test: /node_modules\/echarts(?:-for-react)?\// },
+                            { name: 'pdf', test: /node_modules\/jspdf(?:-autotable)?\// },
+                            { name: 'grid', test: /node_modules\/react-(?:grid-layout|resizable)\// },
+                            { name: 'flow', test: /node_modules\/@xyflow\// },
+                            { name: 'editor', test: /node_modules\/@?lexical\// },
+                            { name: 'markdown', test: /node_modules\/(?:react-markdown|remark-gfm)\// },
+                            { name: 'icons', test: /node_modules\/lucide-react\// },
+                        ],
                     }
                 }
             }

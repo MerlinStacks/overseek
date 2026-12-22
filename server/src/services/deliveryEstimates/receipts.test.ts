@@ -15,7 +15,7 @@ beforeEach(() => {
     vi.clearAllMocks(); failLedger = false;
     mocks.dirty.mockResolvedValue(undefined); mocks.update.mockResolvedValue(undefined); mocks.variation.mockResolvedValue(undefined);
     mocks.woo.mockResolvedValue({ updateProduct: mocks.update, updateProductVariation: mocks.variation });
-    db = { mode: 'GUARDED', status: 'ORDERED', stock: 5, products: [product()], variations: [], items: [{ productId: 'p', variationWooId: null, quantity: 3 }], cycles: [], ops: [], owners: {}, audits: [] };
+    db = { mode: 'GUARDED', status: 'ORDERED', stock: 5, products: [product()], variations: [], items: [{ id: 'line', productId: 'p', variationWooId: null, quantity: 3 }], cycles: [], ops: [], owners: {}, audits: [] };
     mocks.transaction.mockImplementation(async callback => {
         const staged = structuredClone(db);
         const tx = {
@@ -42,7 +42,10 @@ beforeEach(() => {
                 update: async ({ where, data }: any) => Object.assign(staged.cycles.find((c: any) => c.id === where.id), data),
             },
             receiptAccount: { upsert: vi.fn(), findUnique: async () => ({ receivingFrozen: staged.frozen ?? false }) },
-            receiptLegacyWork: { create: async () => ({ id: 'legacy-job' }) },
+            receiptLegacyWork: {
+                create: async ({ data }: any) => (staged.lastJob = { id: 'legacy-job', ...data }),
+                findFirst: async () => staged.lastJob
+            },
             receiptOwner: { upsert: async ({ create }: any) => { const key = `${create.accountId}:${create.stockOwnerWooId}`; const lastSequence = (staged.owners[key] ?? 0n) + 1n; staged.owners[key] = lastSequence; return { lastSequence }; } },
             receiptOperation: { create: async ({ data }: any) => { if (failLedger) throw new Error('ledger unavailable'); const op = { state: 'pending', ...data }; staged.ops.push(op); return op; } },
             auditLog: { create: async ({ data }: any) => staged.audits.push(data) },
@@ -163,6 +166,34 @@ describe('guarded transactional receipt intent', () => {
     });
     it('tenant-scopes the PO before ledger or stock writes', async () => {
         await expect(service.receiveStock('b', 'po')).rejects.toThrow('Purchase Order not found'); expect(db.ops).toEqual([]);
+    });
+    it('never reverses a skipped variation even if it exists after product sync', async () => {
+        db.mode = 'LEGACY';
+        db.items[0].variationWooId = 11;
+        expect((await service.receiveStock('a', 'po')).updated).toBe(0);
+        db.variations = [{ id: 'v', productId: 'p', wooId: 11 }];
+        db.stock = 10;
+        expect((await service.unreceiveStock('a', 'po')).updated).toBe(0);
+        expect(db.stock).toBe(10);
+        expect(mocks.variation).not.toHaveBeenCalled();
+    });
+    it('requires review for historical legacy work without movement quantities', async () => {
+        db.mode = 'LEGACY'; db.status = 'RECEIVED';
+        db.lastJob = { sourceType: 'purchase_order', targets: [{ productWooId: 10, stock: 5 }] };
+        await expect(service.unreceiveStock('a', 'po')).rejects.toThrow('reversal review');
+        expect(db.status).toBe('RECEIVED');
+        expect(db.stock).toBe(5);
+    });
+    it('rolls back the entire legacy reversal if a received variation was replaced', async () => {
+        db.mode = 'LEGACY';
+        db.items.push({ id: 'vline', productId: 'p', quantity: 2, variationWooId: 11 });
+        db.variations = [{ id: 'v', productId: 'p', wooId: 11 }];
+        await service.receiveStock('a', 'po');
+        await new Promise(resolve => setImmediate(resolve));
+        db.variations[0].id = 'replacement';
+        await expect(service.unreceiveStock('a', 'po')).rejects.toThrow('reversal review');
+        expect(db.stock).toBe(10);
+        expect(db.status).toBe('RECEIVED');
     });
     it('retains the legacy absolute receive/reversal path and BOM cascade', async () => {
         db.mode = 'LEGACY';

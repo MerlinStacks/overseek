@@ -16,6 +16,7 @@ import { requireAuthFastify } from '../middleware/auth';
 import { prisma } from '../utils/prisma';
 import { Logger } from '../utils/logger';
 import { AnalyticsService } from '../services/AnalyticsService';
+import { ProfitabilityCurrencyError } from '../services/ProfitabilityReportService';
 import { clvService } from '../services/analytics/CLVService';
 import { aovService } from '../services/analytics/AOVService';
 import { CROAnalytics } from '../services/analytics/cro';
@@ -213,7 +214,11 @@ const analyticsRoutes: FastifyPluginAsync = async (fastify) => {
             const startDate = query.startDate ? new Date(query.startDate) : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
             const endDate = query.endDate ? new Date(query.endDate) : new Date();
             return await AnalyticsService.getProfitabilityReport(accountId, startDate, endDate);
-        } catch (e) { Logger.error('Profitability Error', { error: e }); return reply.code(500).send({ error: 'Failed' }); }
+        } catch (e) {
+            if (e instanceof ProfitabilityCurrencyError) return reply.code(422).send({ error: e.message, code: 'PROFITABILITY_CURRENCY' });
+            Logger.error('Profitability Error', { error: e });
+            return reply.code(500).send({ error: 'Failed' });
+        }
     });
 
     fastify.post('/custom-report', async (request, reply) => {

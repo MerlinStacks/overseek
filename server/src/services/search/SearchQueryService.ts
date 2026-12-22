@@ -42,19 +42,23 @@ export class SearchQueryService {
         if (!query || query.length < 2) return { products: [], customers: [], orders: [] };
 
         try {
-            const commonMust = [{ term: { accountId } }];
+            const filter = [{ term: { accountId } }];
+            const options = { requestTimeout: 4000, maxRetries: 0 };
+            const limits = { size: 5, track_total_hits: false, timeout: '3s' };
             // Escape user wildcards while matching existing mixed-case keyword values.
             const emailPattern = `*${query.replace(/[\\*?]/g, '\\$&')}*`;
 
-            const [products, customers, orders] = await Promise.all([
+            // One round trip, with a separate top five for each result type.
+            const { responses } = await esClient.msearch({ searches: [
                 // 1. Products Search - Prioritize exact phrase matches
-                esClient.search({
-                    index: 'products',
-                    size: 5,
+                { index: 'products', allow_partial_search_results: false },
+                {
+                    ...limits,
+                    _source: ['id', 'name', 'sku'],
                     track_scores: true,
                     query: {
                         bool: {
-                            must: commonMust,
+                            filter,
                             should: [
                                 // Highest priority: exact phrase match on name
                                 { match_phrase: { name: { query, boost: 10 } } },
@@ -77,15 +81,16 @@ export class SearchQueryService {
                         }
                     },
                     sort: [{ _score: { order: 'desc' } }]
-                }),
+                },
 
                 // 2. Customers Search
-                esClient.search({
-                    index: 'customers',
-                    size: 5,
+                { index: 'customers', allow_partial_search_results: false },
+                {
+                    ...limits,
+                    _source: ['id', 'firstName', 'lastName', 'email'],
                     query: {
                         bool: {
-                            must: commonMust,
+                            filter,
                             should: [
                                 { match: { firstName: query } },
                                 { match: { lastName: query } },
@@ -94,15 +99,16 @@ export class SearchQueryService {
                             minimum_should_match: 1
                         }
                     }
-                }),
+                },
 
                 // 3. Orders Search
-                esClient.search({
-                    index: 'orders',
-                    size: 5,
+                { index: 'orders', allow_partial_search_results: false },
+                {
+                    ...limits,
+                    _source: ['id', 'number', 'status'],
                     query: {
                         bool: {
-                            must: commonMust,
+                            filter,
                             should: [
                                 { term: { id: query } },
                                 { term: { number: query } }
@@ -110,18 +116,21 @@ export class SearchQueryService {
                             minimum_should_match: 1
                         }
                     }
-                })
-            ]);
+                }
+            ] }, options);
 
-            return {
-                products: (products.hits.hits || []).map(h => h._source),
-                customers: (customers.hits.hits || []).map(h => h._source),
-                orders: (orders.hits.hits || []).map(h => h._source)
-            };
+            // A 200 from _msearch can still contain failed individual searches.
+            if (responses.length !== 3) throw new Error('Incomplete Elasticsearch response');
+            const [products, customers, orders] = responses.map(result => {
+                if ('error' in result || result.timed_out || result._shards.failed > 0) {
+                    throw new Error('Incomplete Elasticsearch results');
+                }
+                return result.hits.hits.map(hit => hit._source);
+            });
+            return { products, customers, orders };
 
         } catch (error) {
-            Logger.error('Global Search Error', { error });
-            return { products: [], customers: [], orders: [] };
+            throw new Error('Global search unavailable', { cause: error });
         }
     }
 

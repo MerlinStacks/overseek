@@ -1,0 +1,4 @@
+[
+  { "id": "p", "wooId": 10, "name": "Shirt", "image": null, "stock": 2, "velocity": "2.00", "daysRemaining": 1 },
+  { "id": "p", "wooId": 11, "name": "Shirt (BLUE)", "image": null, "stock": 8, "velocity": "2.00", "daysRemaining": 4 }
+]

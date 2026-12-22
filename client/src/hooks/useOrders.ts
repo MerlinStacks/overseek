@@ -11,6 +11,7 @@ import { useAuth } from '../context/AuthContext';
 import { useAccount } from '../context/AccountContext';
 import { useDebouncedValue } from './useDebouncedValue';
 import { useVisibilityRefreshThrottle } from './useVisibilityRefreshThrottle';
+import { useOrderAttributions } from './useOrderAttributions';
 import { Logger } from '../utils/logger';
 import { printPicklist } from '../utils/printPicklist';
 import { emitCrossTabEvent, subscribeToCrossTabEvents } from '../utils/productCrossTabEvents';
@@ -34,15 +35,6 @@ interface Order {
         name: string;
         quantity: number;
     }>;
-}
-
-interface OrderAttribution {
-    lastTouchSource: string;
-    firstTouchSource?: string;
-    utmSource?: string;
-    utmMedium?: string;
-    utmCampaign?: string;
-    referrer?: string;
 }
 
 export function useOrders() {
@@ -74,7 +66,8 @@ export function useOrders() {
         tagsFromUrl ? tagsFromUrl.split(',').filter(Boolean) : []
     );
     const [showTagDropdown, setShowTagDropdown] = useState(false);
-    const [attributions, setAttributions] = useState<Record<number, OrderAttribution | null>>({});
+    const [orderScope, setOrderScope] = useState('');
+    const [refresh, setRefresh] = useState(0);
 
     // Status filter
     const [selectedStatus, setSelectedStatus] = useState(statusFromUrl || 'all');
@@ -82,12 +75,15 @@ export function useOrders() {
 
     // Picklist state
     const [picklistStatus, setPicklistStatus] = useState('processing');
-    const picklistScope = JSON.stringify([user?.id, token, currentAccount?.id]);
-    const activePicklistScope = useRef(picklistScope);
+    const requestScope = JSON.stringify([user?.id, token, currentAccount?.id]);
+    const accountId = currentAccount?.id;
+    const visibleOrders = orderScope === requestScope ? orders : [];
+    const { attributions, failedAttributions, retryAttributions } = useOrderAttributions(visibleOrders, accountId, token);
+    const activeScope = useRef(requestScope);
     const picklistLock = useRef<string | null>(null), picklistAbort = useRef<AbortController | null>(null), picklistPreview = useRef<(() => void) | null>(null);
     const [picklistRequest, setPicklistRequest] = useState({ scope: '', busy: false });
-    const isGeneratingPicklist = picklistRequest.scope === picklistScope && picklistRequest.busy;
-    useLayoutEffect(() => { activePicklistScope.current = picklistScope; return () => { picklistAbort.current?.abort(); picklistPreview.current?.(); activePicklistScope.current = ''; }; }, [picklistScope]);
+    const isGeneratingPicklist = picklistRequest.scope === requestScope && picklistRequest.busy;
+    useLayoutEffect(() => { activeScope.current = requestScope; return () => { picklistAbort.current?.abort(); picklistPreview.current?.(); activeScope.current = ''; }; }, [requestScope]);
 
     const debouncedSearch = useDebouncedValue(searchQuery, 400);
     const shouldRefreshOnVisible = useVisibilityRefreshThrottle(45_000);
@@ -116,9 +112,10 @@ export function useOrders() {
         return () => controller.abort();
     }, [currentAccount, token]);
 
-    // Fetch orders
-    const fetchOrders = useCallback(async (signal?: AbortSignal) => {
-        if (!currentAccount || !token) return;
+    // Every trigger invalidates the same effect. Even a fetch that ignores
+    // cancellation cannot publish rows or clear a successor's loading state.
+    const loadOrders = useCallback(async (signal: AbortSignal) => {
+        if (!accountId || !token) return;
         setIsLoading(true);
         try {
             const params = new URLSearchParams();
@@ -131,27 +128,34 @@ export function useOrders() {
             if (selectedStatus && selectedStatus !== 'all') params.append('status', selectedStatus);
 
             const res = await fetch(`/api/sync/orders/search?${params}`, {
-                headers: { 'Authorization': `Bearer ${token}`, 'X-Account-ID': currentAccount.id },
+                headers: { 'Authorization': `Bearer ${token}`, 'X-Account-ID': accountId },
                 signal
             });
             if (!res.ok) throw new Error('Failed to fetch orders');
 
             const data = await res.json();
+            if (signal.aborted) return;
+            setOrderScope(requestScope);
             setOrders(data.orders || data);
             setTotalPages(data.totalPages || 1);
         } catch (err) {
-            if (err instanceof Error && err.name === 'AbortError') return;
+            if (signal.aborted || (err instanceof Error && err.name === 'AbortError')) return;
             Logger.error('Failed to fetch orders', { error: err });
         } finally {
-            setIsLoading(false);
+            if (!signal.aborted) setIsLoading(false);
         }
-    }, [currentAccount, token, page, limit, debouncedSearch, selectedTags, selectedStatus]);
+    }, [accountId, token, page, limit, debouncedSearch, selectedTags, selectedStatus, requestScope]);
 
     useEffect(() => {
         const controller = new AbortController();
-        fetchOrders(controller.signal);
+        void loadOrders(controller.signal);
         return () => controller.abort();
-    }, [fetchOrders]);
+    }, [loadOrders, refresh]);
+
+    const refreshOrders = useCallback(() => {
+        setRefresh(value => value + 1);
+        setStatusCountsKey(value => value + 1);
+    }, []);
 
     useEffect(() => {
         const unsubscribe = subscribeToCrossTabEvents((event) => {
@@ -159,12 +163,11 @@ export function useOrders() {
                 return;
             }
 
-            void fetchOrders();
-            setStatusCountsKey((prev) => prev + 1);
+            refreshOrders();
         });
 
         return unsubscribe;
-    }, [currentAccount?.id, fetchOrders]);
+    }, [currentAccount?.id, refreshOrders]);
 
     useEffect(() => {
         const handleVisibilityChange = () => {
@@ -172,66 +175,16 @@ export function useOrders() {
                 if (!shouldRefreshOnVisible()) {
                     return;
                 }
-                void fetchOrders();
-                setStatusCountsKey((prev) => prev + 1);
+                refreshOrders();
             }
         };
 
         document.addEventListener('visibilitychange', handleVisibilityChange);
         return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-    }, [fetchOrders, shouldRefreshOnVisible]);
+    }, [refreshOrders, shouldRefreshOnVisible]);
 
     // Reset page on filter change
     useEffect(() => { setPage(1); }, [debouncedSearch, selectedTags, selectedStatus]);
-
-    // Fetch attributions for visible orders in a single batch call
-    useEffect(() => {
-        if (!orders.length || !token || !currentAccount) return;
-
-        const controller = new AbortController();
-
-        const fetchAttributions = async () => {
-            // Only fetch for orders we haven't fetched yet
-            const uncachedIds = orders
-                .filter(o => attributions[o.id] === undefined)
-                .map(o => o.id);
-
-            if (uncachedIds.length === 0) return;
-
-            try {
-                const res = await fetch('/api/orders/batch-attributions', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        'Authorization': `Bearer ${token}`,
-                        'X-Account-ID': currentAccount.id
-                    },
-                    body: JSON.stringify({ orderIds: uncachedIds }),
-                    signal: controller.signal
-                });
-
-                if (res.ok) {
-                    const data = await res.json();
-                    const batchResult: Record<number, OrderAttribution | null> = {};
-                    for (const [id, attr] of Object.entries(data.attributions)) {
-                        batchResult[Number(id)] = attr as OrderAttribution | null;
-                    }
-                    setAttributions(prev => ({ ...prev, ...batchResult }));
-                }
-            } catch (err) {
-                if (err instanceof Error && err.name === 'AbortError') return;
-                // Mark all as null on failure so we don't retry
-                const fallback: Record<number, null> = {};
-                uncachedIds.forEach(id => { fallback[id] = null; });
-                setAttributions(prev => ({ ...prev, ...fallback }));
-            }
-        };
-
-        fetchAttributions();
-        return () => controller.abort();
-    // Why attributions in deps: without it, the stale closure always sees
-    // the initial empty object, causing redundant refetches for every page.
-    }, [orders, token, currentAccount, attributions]);
 
     // Ref to hold the post-sync fetch timeout for cleanup
     const syncTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -249,27 +202,26 @@ export function useOrders() {
             const result = await res.json();
             Logger.info('Sync started', { status: result.status });
             // Why ref: so cleanup can cancel if component unmounts during 2s delay
-            syncTimeoutRef.current = setTimeout(() => {
-                fetchOrders();
-                setStatusCountsKey(prev => prev + 1);
-            }, 2000);
+            if (activeScope.current !== requestScope) return;
+            if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
+            syncTimeoutRef.current = setTimeout(refreshOrders, 2000);
         } catch (err) {
             Logger.error('Sync failed', { error: err });
         } finally {
             setIsSyncing(false);
         }
-    }, [currentAccount, token, fetchOrders]);
+    }, [currentAccount, token, refreshOrders, requestScope]);
 
     // Cleanup sync timeout on unmount
     useEffect(() => {
         return () => {
             if (syncTimeoutRef.current) clearTimeout(syncTimeoutRef.current);
         };
-    }, []);
+    }, [requestScope]);
 
     const handleGeneratePicklist = useCallback(async () => {
-        if (!currentAccount || !token || picklistLock.current === picklistScope) return;
-        const scope = picklistScope;
+        if (!currentAccount || !token || picklistLock.current === requestScope) return;
+        const scope = requestScope;
         picklistLock.current = scope; picklistAbort.current?.abort(); picklistAbort.current = new AbortController();
         setPicklistRequest({ scope, busy: true });
         try {
@@ -280,20 +232,20 @@ export function useOrders() {
             });
             if (res.ok) {
                 const data = await res.json();
-                if (activePicklistScope.current !== scope) return;
+                if (activeScope.current !== scope) return;
                 if (data.length === 0) alert('No items found for the selected status.');
                 else { picklistPreview.current?.(); picklistPreview.current = printPicklist({ accountId: currentAccount.id, accountName: currentAccount.name, generatedAt: new Date().toISOString(), status: picklistStatus, orderLimit: 100, items: data }); }
             } else {
-                if (activePicklistScope.current === scope) alert('Picklist observations unavailable');
+                if (activeScope.current === scope) alert('Picklist observations unavailable');
             }
         } catch (error) {
             Logger.error('Error generating picklist', { error });
-            if (activePicklistScope.current === scope) alert('Picklist preview unavailable. Check bounded whole-unit quantities and source coverage.');
+            if (activeScope.current === scope) alert('Picklist preview unavailable. Check bounded whole-unit quantities and source coverage.');
         } finally {
             if (picklistLock.current === scope) picklistLock.current = null;
-            if (activePicklistScope.current === scope) setPicklistRequest({ scope, busy: false });
+            if (activeScope.current === scope) setPicklistRequest({ scope, busy: false });
         }
-    }, [currentAccount, token, picklistStatus, picklistScope]);
+    }, [currentAccount, token, picklistStatus, requestScope]);
 
     const removeTag = useCallback(async (orderId: number, tag: string) => {
         if (!currentAccount || !token) return;
@@ -354,11 +306,11 @@ export function useOrders() {
 
     return {
         // State
-        orders, isLoading, isSyncing, searchQuery, setSearchQuery,
-        page, setPage, limit, setLimit, totalPages,
+        orders: visibleOrders, isLoading, isSyncing, searchQuery, setSearchQuery,
+        page, setPage, limit, setLimit, totalPages: orderScope === requestScope ? totalPages : 1,
         selectedOrderId, setSelectedOrderId,
         availableTags, tagColors, selectedTags, setSelectedTags,
-        showTagDropdown, setShowTagDropdown, attributions,
+        showTagDropdown, setShowTagDropdown, attributions, failedAttributions, retryAttributions,
         selectedStatus, setSelectedStatus, statusCountsKey,
         picklistStatus, setPicklistStatus, isGeneratingPicklist,
         currentAccount,

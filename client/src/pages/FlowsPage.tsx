@@ -2,13 +2,12 @@
  * FlowsPage - Dedicated page for automation flows (formerly "Automations" tab).
  * Part of the Growth menu in the sidebar.
  */
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Fragment, lazy, Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Metric, MetricStrip } from '../components/ui/MetricStrip';
 import { ArrowLeft, Redo2, Undo2 } from 'lucide-react';
 import type { Edge, Node } from '@xyflow/react';
 import { useSearchParams } from 'react-router-dom';
 import { AutomationsList } from '../components/marketing/AutomationsList';
-import { FlowBuilder } from '../components/marketing/FlowBuilder';
 import { getActionLabel, getTriggerLabel } from '../components/marketing/flowNodeUtils';
 import { validateFlow } from '../components/marketing/flowValidation';
 import { ErrorBoundary } from '../components/ui/ErrorBoundary';
@@ -18,6 +17,9 @@ import { useAccount } from '../context/AccountContext';
 import { useAuth } from '../context/AuthContext';
 import { Logger } from '../utils/logger';
 import { ContactFlowHistory } from '../components/marketing/flow/ContactFlowHistory';
+import { useFlowInsights, type AutomationAnalytics } from '../components/marketing/flow/useFlowInsights';
+
+const FlowBuilder = lazy(() => import('../components/marketing/FlowBuilder').then(m => ({ default: m.FlowBuilder })));
 
 interface EditingItem {
     id: string;
@@ -65,14 +67,6 @@ const RENDER_ONLY_FLOW_KEYS = new Set([
     'stats'
 ]);
 
-function areStringArraysEqual(left: string[], right: string[]): boolean {
-    if (left.length !== right.length) return false;
-    for (let index = 0; index < left.length; index += 1) {
-        if (left[index] !== right[index]) return false;
-    }
-    return true;
-}
-
 function areNodeStatsEqual(current: Record<string, number> | undefined, next: NodeStats): boolean {
     return (current?.queued || 0) === (next.queued || 0)
         && (current?.completed || 0) === (next.completed || 0)
@@ -108,7 +102,6 @@ function sanitizeFlowDefinition(flow: FlowDefinition): FlowDefinition {
     } as FlowDefinition;
 }
 
-const ALLOWED_DELAY_UNITS = new Set(['minutes', 'hours', 'days', 'weeks', 'months']);
 const OPERATORS_WITHOUT_VALUE = new Set(['is_set', 'not_set']);
 
 function pluralizeUnit(unit: string, amount: number): string {
@@ -122,160 +115,6 @@ function formatConditionRule(rule: { field?: unknown; operator?: unknown; value?
     if (OPERATORS_WITHOUT_VALUE.has(operator)) return `${rule.field} ${operator}`;
     if (String(rule.value ?? '').trim() === '') return null;
     return `${rule.field} ${operator} ${rule.value}`;
-}
-
-function hasConditionValue(rule: { operator?: unknown; value?: unknown }): boolean {
-    if (OPERATORS_WITHOUT_VALUE.has(String(rule.operator || ''))) return true;
-    return String(rule.value ?? '').trim() !== '';
-}
-
-function getDelayNodeError(config: Record<string, unknown>): string | null {
-    const delayMode = String(config.delayMode || 'SPECIFIC_PERIOD').toUpperCase();
-    if (delayMode !== 'SPECIFIC_PERIOD') {
-        return 'uses a delay mode that is not supported yet';
-    }
-
-    const rawDuration = config.duration;
-    const duration = typeof rawDuration === 'number' ? rawDuration : Number(rawDuration);
-    const unit = String(config.unit || 'hours').toLowerCase();
-
-    if (!Number.isFinite(duration) || duration <= 0) {
-        return 'must have a duration greater than 0';
-    }
-
-    if (!ALLOWED_DELAY_UNITS.has(unit)) {
-        return 'has an invalid time unit';
-    }
-
-    if (config.delayUntilTimeEnabled || config.delayUntilDaysEnabled || config.useContactTimezone || config.jumpIfPassed) {
-        return 'uses advanced delay constraints that are not supported yet';
-    }
-
-    return null;
-}
-
-function getInvalidNodeIds(flow: FlowDefinition): string[] {
-    const nodes = flow.nodes || [];
-    const edges = flow.edges || [];
-    const invalid = new Set<string>();
-    const blockingIssues = validateFlow(nodes, edges).filter((issue) => issue.severity === 'blocking');
-    blockingIssues.forEach((issue) => {
-        if (issue.nodeId) invalid.add(issue.nodeId);
-    });
-    const nodeIds = new Set(nodes.map((node) => node.id));
-    const triggerNodes = nodes.filter((node) => String(node.type).toLowerCase() === 'trigger');
-
-    if (triggerNodes.length !== 1) {
-        triggerNodes.forEach((node) => invalid.add(node.id));
-    }
-
-    const incoming = new Map<string, number>();
-    for (const node of nodes) incoming.set(node.id, 0);
-    for (const edge of edges) {
-        if (nodeIds.has(edge.target)) {
-            incoming.set(edge.target, (incoming.get(edge.target) || 0) + 1);
-        }
-    }
-
-    for (const node of nodes) {
-        const config = (node.data as { config?: Record<string, unknown> } | undefined)?.config || {};
-        if (triggerNodes[0] && node.id !== triggerNodes[0].id && (incoming.get(node.id) || 0) === 0) invalid.add(node.id);
-        if (node.type === 'delay' && getDelayNodeError(config)) invalid.add(node.id);
-        if (node.type === 'action' && typeof config.actionType !== 'string') invalid.add(node.id);
-        if (node.type === 'condition') {
-            const conditions = Array.isArray(config.conditions)
-                ? config.conditions.filter((rule) => (
-                    rule
-                    && typeof rule === 'object'
-                    && (rule as { field?: unknown }).field
-                    && (rule as { operator?: unknown }).operator
-                    && hasConditionValue(rule as { operator?: unknown; value?: unknown })
-                ))
-                : [];
-            const hasLegacyCondition = Boolean(
-                config.field
-                && config.operator
-                && hasConditionValue(config as { operator?: unknown; value?: unknown })
-            );
-            if (conditions.length === 0 && !hasLegacyCondition) invalid.add(node.id);
-            const trueBranch = edges.some((edge) => edge.source === node.id && edge.sourceHandle === 'true');
-            const falseBranch = edges.some((edge) => edge.source === node.id && edge.sourceHandle === 'false');
-            if (!trueBranch || !falseBranch) invalid.add(node.id);
-
-            const outgoing = edges.filter((edge) => edge.source === node.id);
-            const duplicateTrue = outgoing.filter((edge) => edge.sourceHandle === 'true').length > 1;
-            const duplicateFalse = outgoing.filter((edge) => edge.sourceHandle === 'false').length > 1;
-            if (outgoing.length > 2 || duplicateTrue || duplicateFalse) invalid.add(node.id);
-        }
-
-        if (node.type !== 'condition') {
-            const outgoing = edges.filter((edge) => edge.source === node.id).length;
-            if (outgoing > 1) invalid.add(node.id);
-        }
-    }
-
-    return Array.from(invalid);
-}
-
-interface AutomationAnalytics {
-    enrollments: {
-        active: number;
-        completed: number;
-        cancelled: number;
-        total: number;
-    };
-    email: {
-        sends: number;
-        opens: number;
-        clicks: number;
-        unsubscribes: number;
-    };
-    goals: {
-        conversions: number;
-        revenue: number;
-    };
-    execution: {
-        queued: number;
-        waiting: number;
-        sent: number;
-        skipped: number;
-        failed: number;
-        notConfigured: number;
-        cooldownBlocked: number;
-        quietHoursBlocked: number;
-        frequencyCapped: number;
-        duplicateEnrollments: number;
-        recoveredOrders: number;
-    };
-    nodePerformance?: Array<{
-        nodeId: string;
-        executions: number;
-        failed: number;
-        skipped: number;
-        failureRate: number;
-        avgExecutionMs: number | null;
-        lastOutcome: string | null;
-        lastSeenAt: string;
-    }>;
-}
-
-interface EnrollmentRow {
-    id: string;
-    email: string;
-    status: string;
-    statusReason?: string | null;
-    enteredAt: string;
-    convertedRevenue?: number | null;
-}
-
-interface RunEventRow {
-    id: string;
-    enrollmentId: string;
-    nodeId?: string | null;
-    eventType: string;
-    outcome?: string | null;
-    metadata?: Record<string, unknown> | null;
-    createdAt: string;
 }
 
 type NodeAnalyticsStatus = 'queued' | 'completed' | 'skipped' | 'failed';
@@ -387,9 +226,6 @@ export function FlowsPage() {
     const [isEditing, setIsEditing] = useState(false);
     const [editingItem, setEditingItem] = useState<EditingItem | null>(null);
     const [editingFlowData, setEditingFlowData] = useState<FlowRecord | null>(null);
-    const [analytics, setAnalytics] = useState<AutomationAnalytics | null>(null);
-    const [recentEnrollments, setRecentEnrollments] = useState<EnrollmentRow[]>([]);
-    const [recentRunEvents, setRecentRunEvents] = useState<RunEventRow[]>([]);
     const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
     const [isPublishing, setIsPublishing] = useState(false);
     const statusActionRef = useRef(false);
@@ -404,7 +240,6 @@ export function FlowsPage() {
     const [pendingClose, setPendingClose] = useState(false);
     const [isClosingEditor, setIsClosingEditor] = useState(false);
     const [undoRedoState, setUndoRedoState] = useState({ canUndo: false, canRedo: false });
-    const [invalidNodeIds, setInvalidNodeIds] = useState<string[]>([]);
     const [nodeAnalyticsNodeId, setNodeAnalyticsNodeId] = useState<string | null>(null);
     const [nodeAnalyticsStatus, setNodeAnalyticsStatus] = useState<NodeAnalyticsStatus>('completed');
     const [nodeAnalyticsPage, setNodeAnalyticsPage] = useState(1);
@@ -417,6 +252,9 @@ export function FlowsPage() {
     const [journeyLoadingId, setJourneyLoadingId] = useState<string | null>(null);
     const [journeyErrorByEnrollment, setJourneyErrorByEnrollment] = useState<Record<string, string>>({});
     const [activeEditorTab, setActiveEditorTab] = useState<'flow' | 'insights'>('flow');
+    const { analytics, recentEnrollments, recentRunEvents, historyUnavailable, loading: insightsLoading } = useFlowInsights(
+        isEditing ? editingItem?.id : undefined, currentAccount?.id, token, activeEditorTab === 'insights',
+    );
     const [flowBuilderRevision, setFlowBuilderRevision] = useState(0);
     const [isRenamingFlow, setIsRenamingFlow] = useState(false);
     const [renameValue, setRenameValue] = useState('');
@@ -600,7 +438,6 @@ export function FlowsPage() {
             autosaveAgainRef.current = false;
             setIsDirty(false);
             setSaveState('saved');
-            setInvalidNodeIds(getInvalidNodeIds((data.flowDefinition as FlowDefinition | undefined) || { nodes: [], edges: [] }));
         } catch (error) {
             if (controller.signal.aborted) return;
             Logger.error('An error occurred', { error });
@@ -621,11 +458,7 @@ export function FlowsPage() {
         setIsEditing(false);
         setEditingItem(null);
         setEditingFlowData(null);
-        setAnalytics(null);
-        setRecentEnrollments([]);
-        setRecentRunEvents([]);
         setRecoveryPrompt(null);
-        setInvalidNodeIds([]);
         setSearchParams({}, { replace: true });
     }, [setSearchParams]);
 
@@ -777,16 +610,13 @@ export function FlowsPage() {
         const draftKey = getDraftKey(editingItem.id);
         if (!draftKey) return;
 
-        const current = serializeFlow(flow);
+        const normalizedFlow = sanitizeFlowDefinition(flow);
+        const current = JSON.stringify(normalizedFlow);
         latestFlowRef.current = flow;
         latestSerializedFlowRef.current = current;
         const dirty = current !== baselineFlowRef.current;
         setIsDirty(dirty);
         setSaveState(dirty ? 'unsaved' : 'saved');
-        const nextInvalidNodeIds = getInvalidNodeIds(flow);
-        setInvalidNodeIds((previous) => (
-            areStringArraysEqual(previous, nextInvalidNodeIds) ? previous : nextInvalidNodeIds
-        ));
 
         if (autosaveTimerRef.current) {
             window.clearTimeout(autosaveTimerRef.current);
@@ -804,7 +634,7 @@ export function FlowsPage() {
 
         try {
             const payload: FlowDraftPayload = {
-                flowDefinition: sanitizeFlowDefinition(flow),
+                flowDefinition: normalizedFlow,
                 savedAt: new Date().toISOString()
             };
             window.localStorage.setItem(draftKey, JSON.stringify(payload));
@@ -853,7 +683,7 @@ export function FlowsPage() {
 
         const flow = latestFlowRef.current || editingFlowData.flowDefinition || { nodes: [], edges: [] };
         const normalizedFlow = sanitizeFlowDefinition(flow);
-        const serializedAtStart = serializeFlow(normalizedFlow);
+        const serializedAtStart = JSON.stringify(normalizedFlow);
         setIsSavingRename(true);
 
         try {
@@ -956,51 +786,6 @@ export function FlowsPage() {
         setPendingClose(false);
         handleCloseEditor();
     }, [handleCloseEditor, isDirty, pendingClose, saveState]);
-
-    useEffect(() => {
-        const loadAutomationInsights = async () => {
-            if (!isEditing || !editingItem || !token || !currentAccount) return;
-
-            try {
-                const [analyticsRes, enrollmentsRes, runEventsRes] = await Promise.all([
-                    fetch(`/api/marketing/automations/${editingItem.id}/analytics`, {
-                        headers: {
-                            Authorization: `Bearer ${token}`,
-                            'x-account-id': currentAccount.id
-                        }
-                    }),
-                    fetch(`/api/marketing/automations/${editingItem.id}/enrollments?limit=5`, {
-                        headers: {
-                            Authorization: `Bearer ${token}`,
-                            'x-account-id': currentAccount.id
-                        }
-                    }),
-                    fetch(`/api/marketing/automations/${editingItem.id}/run-events?limit=8`, {
-                        headers: {
-                            Authorization: `Bearer ${token}`,
-                            'x-account-id': currentAccount.id
-                        }
-                    })
-                ]);
-
-                if (analyticsRes.ok) {
-                    setAnalytics(await analyticsRes.json());
-                }
-
-                if (enrollmentsRes.ok) {
-                    setRecentEnrollments(await enrollmentsRes.json());
-                }
-
-                if (runEventsRes.ok) {
-                    setRecentRunEvents(await runEventsRes.json());
-                }
-            } catch (error) {
-                Logger.error('Failed to load automation analytics', { error });
-            }
-        };
-
-        loadAutomationInsights();
-    }, [currentAccount, editingItem, isEditing, token]);
 
     useEffect(() => {
         const controller = new AbortController();
@@ -1225,7 +1010,6 @@ export function FlowsPage() {
             setFlowBuilderRevision((revision) => revision + 1);
             setIsDirty(true);
             setSaveState('unsaved');
-            setInvalidNodeIds(getInvalidNodeIds(parsedDraft.flowDefinition));
             showToast('Unsaved draft restored', 'success');
         } catch (error) {
             Logger.warn('Failed to restore flow draft from localStorage', { error, flowId: recoveryPrompt.flowId });
@@ -1259,7 +1043,6 @@ export function FlowsPage() {
         const currentFlow = latestFlowRef.current || editingFlowData.flowDefinition || { nodes: [], edges: [] };
         const blockingIssues = validateFlow(currentFlow.nodes || [], currentFlow.edges || []).filter((issue) => issue.severity === 'blocking');
         if (blockingIssues.length > 0) {
-            setInvalidNodeIds(getInvalidNodeIds(currentFlow));
             showToast(blockingIssues[0]?.message || 'Fix blocking flow issues before saving changes.');
             return;
         }
@@ -1318,7 +1101,6 @@ export function FlowsPage() {
             const currentFlow = latestFlowRef.current || editingFlowData.flowDefinition || { nodes: [], edges: [] };
             const blockingIssues = validateFlow(currentFlow.nodes || [], currentFlow.edges || []).filter((issue) => issue.severity === 'blocking');
             if (blockingIssues.length > 0) {
-                setInvalidNodeIds(getInvalidNodeIds(currentFlow));
                 setToastMessage(blockingIssues[0]?.message || 'Fix blocking flow issues before enabling.');
                 setToastType('error');
                 setToastVisible(true);
@@ -1511,23 +1293,26 @@ export function FlowsPage() {
                     {activeEditorTab === 'flow' ? (
                         <div className="flex-1 overflow-hidden">
                             <ErrorBoundary>
-                                <FlowBuilder
-                                    key={`${currentAccount?.id}:${editingItem?.id || 'flow'}:${flowBuilderRevision}`}
-                                    initialFlow={editingFlowData?.flowDefinition}
-                                    onFlowChange={handleFlowChange}
-                                    onUndoRedoStateChange={setUndoRedoState}
-                                    onUndoRedoHandlersChange={(handlers) => {
-                                        undoRedoHandlersRef.current = handlers;
-                                    }}
-                                    invalidNodeIds={invalidNodeIds}
-                                    flowId={editingItem?.id}
-                                    onViewNodeAnalytics={openNodeAnalytics}
-                                />
+                                <Suspense fallback={<div role="status" className="p-4">Loading flow editor…</div>}>
+                                    <FlowBuilder
+                                        key={`${currentAccount?.id}:${editingItem?.id || 'flow'}:${flowBuilderRevision}`}
+                                        initialFlow={editingFlowData?.flowDefinition}
+                                        onFlowChange={handleFlowChange}
+                                        onUndoRedoStateChange={setUndoRedoState}
+                                        onUndoRedoHandlersChange={(handlers) => {
+                                            undoRedoHandlersRef.current = handlers;
+                                        }}
+                                        flowId={editingItem?.id}
+                                        onViewNodeAnalytics={openNodeAnalytics}
+                                    />
+                                </Suspense>
                             </ErrorBoundary>
                         </div>
                     ) : (
                         <div className="flex-1 overflow-y-auto bg-white">
                             {editingItem && <div className="p-4"><ContactFlowHistory key={`${currentAccount?.id}:${token}`} flowId={editingItem.id} /></div>}
+                            {analytics === null && <p role="status" className="px-4 py-2 text-sm">Flow metrics are unavailable.</p>}
+                            {historyUnavailable && <p role="status" className="px-4 py-2 text-sm">Some recent flow history is unavailable.</p>}
                             {analytics && (
                                 <MetricStrip label="Flow performance" className="mx-4">
                                     <Metric label="Enrollments" value={analytics.enrollments.total} hint={`${analytics.enrollments.completed} completed`} />
@@ -1630,8 +1415,8 @@ export function FlowsPage() {
                                 </div>
                             )}
 
-                            {!analytics && recentEnrollments.length === 0 && recentRunEvents.length === 0 && (
-                                <div className="px-4 py-10 text-center text-sm text-gray-500">No insight data available for this flow yet.</div>
+                            {insightsLoading && (
+                                <div role="status" className="px-4 py-10 text-center text-sm text-gray-500">Loading flow insights…</div>
                             )}
                         </div>
                     )}

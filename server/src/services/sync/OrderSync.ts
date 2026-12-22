@@ -18,6 +18,7 @@ import { mergeOrderTags } from '../OrderTaggingService';
 import { campaignTrackingService } from '../CampaignTrackingService';
 import { SyncJobData } from '../queue/SyncQueue';
 import { parseWooOrderId } from '../../utils/orderIds';
+import { isOlderOrder, orderVersion } from './orderVersion';
 
 const PURCHASE_TRACKING_STATUSES = ['pending', 'processing', 'on-hold', 'completed'];
 
@@ -63,13 +64,32 @@ export class OrderSync extends BaseSync {
 
         const syncStartedAt = new Date();
         let expectedTotal = 0;
+        const fullScan = !targeted && !incremental;
+        const seen = new Set<number>();
+        let expectedPages = 0;
 
         while (hasMore) {
             const { data: rawOrders, totalPages, total } = targeted
                 ? { data: [(await woo.getOrder(orderId!)).data], totalPages: 1, total: 1 }
                 : await woo.getOrders({ page, after, per_page: 50 });
             if (targeted && rawOrders[0]?.id !== orderId) throw new Error('Targeted WooCommerce order unavailable or identity mismatch');
-            if (page === 1) expectedTotal = total;
+            if (page === 1) {
+                expectedTotal = total;
+                expectedPages = totalPages;
+            }
+            if (fullScan) {
+                const reason = `Order sync incomplete on page ${page}:`;
+                if (!Number.isSafeInteger(total) || total < 0 || !Number.isSafeInteger(totalPages) ||
+                    (total === 0 ? totalPages !== 0 && totalPages !== 1 : totalPages < 1)) {
+                    throw new Error(`${reason} missing or invalid X-WP-Total or X-WP-TotalPages. Check WooCommerce and proxy response headers.`);
+                }
+                if (total !== expectedTotal || totalPages !== expectedPages) {
+                    throw new Error(`${reason} expected ${expectedTotal} orders / ${expectedPages} pages, received ${total} orders / ${totalPages} pages. Retry when store activity is lower.`);
+                }
+                if (!rawOrders.length && total > 0) {
+                    throw new Error(`${reason} empty result despite ${total} orders / ${totalPages} pages. Check WooCommerce filters and caching.`);
+                }
+            }
             if (!rawOrders.length) {
                 break;
             }
@@ -80,6 +100,10 @@ export class OrderSync extends BaseSync {
             for (const raw of rawOrders) {
                 const result = WooOrderSchema.safeParse(raw);
                 if (result.success) {
+                    if (fullScan) {
+                        if (seen.has(result.data.id)) throw new Error(`Order sync incomplete on page ${page}: duplicate order ${result.data.id}. Check pagination and proxy caching.`);
+                        seen.add(result.data.id);
+                    }
                     const normalizedStatus = normalizeOrderStatus(result.data.status);
                     if (isExcludedOrderStatus(normalizedStatus)) {
                         // Track excluded-status orders per page (not across all pages)
@@ -136,10 +160,20 @@ export class OrderSync extends BaseSync {
                     where: { accountId, wooId: { in: orders.map(o => o.id) } },
                     select: { wooId: true, status: true, wooCustomerId: true, billingEmail: true, rawData: true }
                 });
-                const associations: Array<{ wooId: number; status: string; wooCustomerId: number | null; billingEmail: string | null }> = [...existing];
+                const associations: Array<{ wooId: number; status: string; wooCustomerId: number | null; billingEmail: string | null }> = [];
+                const byId = new Map(existing.map(row => [row.wooId, row]));
                 const contactIds: string[] = [];
                 for (const order of orders) {
-                    const previous = existing.find(row => row.wooId === order.id)?.rawData;
+                    const prior = byId.get(order.id);
+                    const previous = prior?.rawData;
+                    const version = orderVersion(order);
+                    if (isOlderOrder(version, previous)) {
+                        // It exists upstream even though our local copy is newer.
+                        if (fullScan) await tx.wooOrder.updateMany({
+                            where: { accountId, wooId: order.id }, data: { updatedAt: new Date() }
+                        });
+                        continue;
+                    }
                     const storedTags = previous && typeof previous === 'object' && !Array.isArray(previous) ? previous.tags ?? [] : [];
                     const tags = mergeOrderTags(storedTags);
                     manualTags.set(order.id, tags);
@@ -154,9 +188,10 @@ export class OrderSync extends BaseSync {
                         billingEmail,
                         billingCountry,
                         wooCustomerId,
-                        dateModified: new Date(order.date_modified_gmt || order.date_modified || new Date()),
+                        dateModified: version ?? new Date(),
                         rawData: { ...order, tags } as any
                     };
+                    if (prior) associations.push(prior);
                     associations.push({ wooId: order.id, status: order.status, wooCustomerId, billingEmail });
                     const persisted = await tx.wooOrder.upsert({
                         where: { accountId_wooId: { accountId, wooId: order.id } },
@@ -167,31 +202,34 @@ export class OrderSync extends BaseSync {
                         }
                     });
                     snapshots.set(order.id, await importOrderSnapshot(tx, accountId, order.id, order.meta_data, persisted?.deliveryEstimateSnapshot));
-                    await recordOrderLifecycle(tx, accountId, { ...order, tags, deliveryEstimateSnapshot: snapshots.get(order.id) ?? null }, existing.find(row => row.wooId === order.id)?.status ?? null, isBaselineSync);
+                    await recordOrderLifecycle(tx, accountId, { ...order, tags, deliveryEstimateSnapshot: snapshots.get(order.id) ?? null }, prior?.status ?? null, isBaselineSync);
                     const contact = await materializeContact(tx, accountId, {
                         source: 'ORDER', sourceKey: `order:${order.id}`, wooCustomerId, email: billingEmail,
                         firstName: order.billing?.first_name, lastName: order.billing?.last_name
                     });
                     contactIds.push(contact.id);
                 }
-                await updateCustomerTotals(tx, accountId, associations, contactIds);
-                await queueContactProjection(tx, accountId, contactIds);
+                if (contactIds.length) {
+                    await updateCustomerTotals(tx, accountId, associations, contactIds);
+                    await queueContactProjection(tx, accountId, contactIds);
+                }
                 return existing;
             });
             const existingMap = new Map(existingOrders.map(o => [o.wooId, o.status]));
-            const persistedOrders = orders.map(order => ({ ...order, tags: manualTags.get(order.id) || [], deliveryEstimateSnapshot: snapshots.get(order.id) ?? null }));
+            const persistedOrders = orders.filter(order => snapshots.has(order.id))
+                .map(order => ({ ...order, tags: manualTags.get(order.id) || [], deliveryEstimateSnapshot: snapshots.get(order.id) ?? null }));
 
             // Full sync also closes signals recovered by the periodic safety net.
             const { recordPurchasesImported } = await import('./SyncFreshness');
-            await recordPurchasesImported(accountId, orders.map(order => order.id));
+            if (persistedOrders.length) await recordPurchasesImported(accountId, persistedOrders.map(order => order.id));
             if (targeted) {
                 const { queueOrderStockRefresh } = await import('./LiveStoreSync');
-                for (const order of orders) await queueOrderStockRefresh(accountId, order, jobData?.sourceEventId);
+                for (const order of persistedOrders) await queueOrderStockRefresh(accountId, order, jobData?.sourceEventId);
             }
 
             let orderTagsMap: Map<number, string[]> | undefined;
             try {
-                orderTagsMap = await OrderTaggingService.extractTagsForOrders(accountId, persistedOrders);
+                if (persistedOrders.length) orderTagsMap = await OrderTaggingService.extractTagsForOrders(accountId, persistedOrders);
             } catch (error: any) {
                 Logger.warn('Tag coverage unavailable; existing search tags will be preserved by skipping this page indexing', { accountId, syncId, error: error.message });
             }
@@ -263,7 +301,7 @@ export class OrderSync extends BaseSync {
             } catch (error: any) {
                 Logger.warn('Bulk index orders failed, skipping ES indexing for this page', { accountId, syncId, error: error.message });
             }
-            totalProcessed += persistedOrders.length;
+            totalProcessed += orders.length;
 
             Logger.info(`Synced batch of ${persistedOrders.length} orders`, { accountId, syncId, page, totalPages, skipped: totalSkipped });
 
@@ -281,6 +319,12 @@ export class OrderSync extends BaseSync {
 
             // Throttle API pagination to avoid overwhelming the WooCommerce store
             if (hasMore) await new Promise(r => setTimeout(r, 500));
+        }
+
+        // Throw before any sweep or BaseSync success checkpoint. A row count
+        // alone cannot detect overlapping pages that omit a different ID.
+        if (fullScan && (validationFailures || seen.size !== expectedTotal)) {
+            throw new Error(`Order sync incomplete: verified ${seen.size}/${expectedTotal} distinct orders; ${validationFailures} invalid rows. Check page filters and order validation logs.`);
         }
 
         // Reconciliation: remove orders not touched during this full sync.

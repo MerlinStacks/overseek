@@ -8,6 +8,7 @@ import { FastifyPluginAsync } from 'fastify';
 import { prisma } from '../utils/prisma';
 import { redisClient } from '../utils/redis';
 import { esClient } from '../utils/elastic';
+import { IndexingService } from '../services/search/IndexingService';
 import { Logger } from '../utils/logger';
 import { getLatestMemorySnapshot } from '../utils/memoryMonitor';
 import { QueueFactory } from '../services/queue/QueueFactory';
@@ -122,8 +123,8 @@ const healthRoutes: FastifyPluginAsync = async (fastify) => {
 
         // Check Elasticsearch
         try {
-            const esHealth = await esClient.cluster.health();
-            checks.elasticsearch = esHealth.status !== 'red';
+            const esHealth = await esClient.cluster.health({}, { requestTimeout: 2000, maxRetries: 0 });
+            checks.elasticsearch = IndexingService.indicesReady && esHealth.status !== 'red' && !esHealth.timed_out;
         } catch (error) {
             Logger.warn('[Health] Elasticsearch check failed', { error });
         }

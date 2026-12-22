@@ -199,7 +199,7 @@ export function AdminAccountsPage() {
 
         setDeleting(true);
         try {
-            const res = await fetch(`/api/admin/accounts/${deleteTarget.id}`, {
+            const res = await fetch(`/api/admin/accounts/${encodeURIComponent(deleteTarget.id)}`, {
                 method: 'DELETE',
                 headers: {
                     'Content-Type': 'application/json',
@@ -213,12 +213,14 @@ export function AdminAccountsPage() {
                 setDeleteTarget(null);
                 setConfirmName('');
             } else {
-                const data = await res.json();
-                alert('Delete failed: ' + data.error);
+                const data = await res.json().catch(() => null);
+                const requestId = res.headers.get('x-request-id') || data?.requestId;
+                const message = data?.error || 'Refresh the account list to check whether deletion completed.';
+                alert(`Delete failed (HTTP ${res.status}): ${message}${requestId ? `\nRequest ID: ${requestId}` : ''}`);
             }
         } catch (e) {
             Logger.error('An error occurred', { error: e });
-            alert('Failed to delete account');
+            alert('Could not confirm deletion. Refresh the account list before trying again.');
         } finally {
             setDeleting(false);
         }

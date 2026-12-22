@@ -1,5 +1,5 @@
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useState } from 'react';
 import { Logger } from '../../utils/logger';
 import { Command } from 'cmdk';
 import { useNavigate } from 'react-router-dom';
@@ -53,10 +53,12 @@ export function CommandPalette() {
     const [results, setResults] = useState<SearchResult[]>([]);
     const [semanticResults, setSemanticResults] = useState<SearchResult[]>([]);
     const [loading, setLoading] = useState(false);
+    const [searchError, setSearchError] = useState('');
     const [semanticMode, setSemanticMode] = useState(false);
     const navigate = useNavigate();
     const { token } = useAuth();
     const { currentAccount } = useAccount();
+    const accountId = currentAccount?.id;
 
     useEffect(() => {
         const down = (e: KeyboardEvent) => {
@@ -76,46 +78,44 @@ export function CommandPalette() {
     useEffect(() => {
         if (!isOpen) {
             setQuery('');
-            setResults([]);
-            setSemanticResults([]);
         }
     }, [isOpen]);
 
-    useEffect(() => {
-        if (!query || !token || !currentAccount) {
-            setResults([]);
-            setSemanticResults([]);
-            return;
-        }
+    // Clear scoped results before painting a different account or query.
+    useLayoutEffect(() => {
+        setResults([]);
+        setSemanticResults([]);
+        setSearchError('');
+        const term = query.trim();
+        const enabled = isOpen && term.length >= 2 && !!token && !!accountId;
+        setLoading(enabled);
+        if (!enabled) return;
+        const controller = new AbortController();
+        const { signal } = controller;
+        const headers = { 'Authorization': `Bearer ${token}`, 'X-Account-ID': accountId };
 
         const timer = setTimeout(async () => {
-            setLoading(true);
             try {
-                if (query.length < 2) return;
-
                 const searches: Promise<Response>[] = [
-                    // Use unified global search endpoint
-                    fetch(`/api/search/global?q=${encodeURIComponent(query)}`, {
-                        headers: { 'Authorization': `Bearer ${token}`, 'X-Account-ID': currentAccount.id }
-                    })
+                    fetch(`/api/search/global?q=${encodeURIComponent(term)}`, { headers, signal })
                 ];
 
                 // Add semantic search if mode is enabled and query is descriptive
-                if (semanticMode && query.length >= 3) {
+                if (semanticMode && term.length >= 3) {
                     searches.push(
-                        fetch(`/api/search/semantic?q=${encodeURIComponent(query)}&limit=5`, {
-                            headers: { 'Authorization': `Bearer ${token}`, 'X-Account-ID': currentAccount.id }
-                        })
+                        fetch(`/api/search/semantic?q=${encodeURIComponent(term)}&limit=5`, { headers, signal })
                     );
                 }
 
                 const [globalRes, semanticRes] = await Promise.allSettled(searches);
+                if (signal.aborted) return;
 
                 const newResults: SearchResult[] = [];
 
                 // Parse unified global search results
                 if (globalRes.status === 'fulfilled' && globalRes.value.ok) {
                     const data: GlobalSearchPayload = await globalRes.value.json();
+                    if (signal.aborted) return;
 
                     // Products
                     if (data.products) {
@@ -146,13 +146,14 @@ export function CommandPalette() {
                             type: 'customer' as const
                         })));
                     }
-                }
+                } else setSearchError('Search is temporarily unavailable. Try again shortly.');
 
                 setResults(newResults);
 
                 // Handle semantic results separately
                 if (semanticRes && semanticRes.status === 'fulfilled' && semanticRes.value.ok) {
                     const data: SemanticSearchPayloadItem[] = await semanticRes.value.json();
+                    if (signal.aborted) return;
                     if (Array.isArray(data)) {
                         setSemanticResults(data.map((r) => ({
                             id: r.id,
@@ -162,18 +163,23 @@ export function CommandPalette() {
                             similarity: r.similarity
                         })));
                     }
-                } else {
-                    setSemanticResults([]);
+                } else if (semanticRes) {
+                    setSearchError(previous => previous || 'AI search is temporarily unavailable.');
                 }
             } catch (err) {
+                if (signal.aborted) return;
+                setSearchError('Search is temporarily unavailable. Try again shortly.');
                 Logger.error('Search failed', { error: err });
             } finally {
-                setLoading(false);
+                if (!signal.aborted) setLoading(false);
             }
         }, 300);
 
-        return () => clearTimeout(timer);
-    }, [query, token, currentAccount, semanticMode]);
+        return () => {
+            clearTimeout(timer);
+            controller.abort();
+        };
+    }, [query, token, accountId, semanticMode, isOpen]);
 
     const runCommand = (command: () => void) => {
         close();
@@ -233,9 +239,10 @@ export function CommandPalette() {
                         </div>
                     )}
 
-                    {!loading && results.length === 0 && semanticResults.length === 0 && query !== '' && (
+                    {searchError && <p role="status" className="py-4 text-center text-sm text-amber-700 dark:text-amber-400">{searchError}</p>}
+                    {!loading && !searchError && results.length === 0 && semanticResults.length === 0 && query !== '' && (
                         <Command.Empty className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
-                            {semanticMode ? 'No AI matches found. Try described it differently.' : 'No results found.'}
+                            {query.trim().length < 2 ? 'Type at least two characters.' : 'No results found.'}
                         </Command.Empty>
                     )}
 

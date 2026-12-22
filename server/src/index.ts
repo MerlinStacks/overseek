@@ -114,19 +114,29 @@ async function start() {
     Logger.error('[Startup] Failed to start competitor rank scheduler', { error });
   }
 
-  // Initialize Elastic Indices
-  try {
-    await IndexingService.initializeIndices();
-    Logger.info('[Startup] Elasticsearch indices initialized');
-
-    // Run in the background so large multi-account index repairs do not delay
-    // API startup. The migration is versioned in Elasticsearch index metadata.
-    IndexingService.ensureProductIndexProjection()
-      .catch(err => Logger.error('[Startup] Failed to rebuild product index projection', { error: err }));
-
-  } catch (error) {
-    Logger.error('[Startup] Failed to initialize Elasticsearch indices', { error });
+  // A late search node should recover without restarting the API. Schedule
+  // after each failure so initialization attempts never overlap.
+  let retrySearch: NodeJS.Timeout | undefined;
+  let stopping = false;
+  onShutdown(async () => {
+    stopping = true;
+    clearTimeout(retrySearch);
+  });
+  async function initializeSearch() {
+    try {
+      await IndexingService.initializeIndices();
+      if (stopping) return;
+      Logger.info('[Startup] Elasticsearch indices initialized');
+      // Rebuilding large catalogs must not delay the HTTP listener.
+      IndexingService.ensureProductIndexProjection()
+        .catch(error => Logger.error('[Startup] Failed to rebuild product index projection', { error }));
+    } catch (error) {
+      if (stopping) return;
+      Logger.error('[Startup] Elasticsearch initialization failed; retrying in 60s', { error });
+      retrySearch = setTimeout(initializeSearch, 60_000).unref();
+    }
   }
+  await initializeSearch();
 
   // Start Fastify server
   try {

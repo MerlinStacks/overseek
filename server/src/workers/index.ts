@@ -9,7 +9,7 @@ import { BlogPostSync } from '../services/sync/BlogPostSync';
 import { EventBus, EVENTS } from '../services/events';
 import { Worker, DelayedError } from 'bullmq';
 import { EmailDeferredError } from '../services/emailSendLifecycle';
-import { automationEngine } from '../services/AutomationEngine';
+import { processAutomationJob } from './processAutomationJob';
 import { MarketingService } from '../services/MarketingService';
 import { normalizeOrderStatus } from '../constants/orderStatus';
 import { FeedMappingService } from '../services/feedMapping';
@@ -72,27 +72,17 @@ export async function startWorkers() {
         }));
     });
 
-    activeWorkers.push(QueueFactory.createWorker(QUEUES.AUTOMATIONS, async (job) => {
-        const { enrollmentId } = job.data as { enrollmentId?: string };
-        if (!enrollmentId) {
-            Logger.warn('[Automation Worker] Missing enrollmentId in job payload', {
-                jobId: job.id
-            });
-            return;
-        }
-
-        await automationEngine.processEnrollment(enrollmentId);
-    }));
+    activeWorkers.push(QueueFactory.createWorker(QUEUES.AUTOMATIONS, processAutomationJob));
 
     activeWorkers.push(QueueFactory.createWorker(QUEUES.CAMPAIGNS, async (job) => {
         const { campaignId, accountId } = job.data as { campaignId?: string; accountId?: string };
-        if (!campaignId || !accountId) {
+        if (!campaignId || !accountId || !job.id) {
             Logger.warn('[Campaign Worker] Missing campaignId/accountId in job payload', { jobId: job.id });
             return;
         }
 
         try {
-            await marketingService.sendCampaign(campaignId, accountId);
+            await marketingService.runCampaignJob(campaignId, accountId, job.id, job.attemptsMade + 1 >= (job.opts.attempts || 1));
         } catch (error) {
             if (!(error instanceof EmailDeferredError)) throw error;
             await job.moveToDelayed(error.retryAt.getTime(), job.token);

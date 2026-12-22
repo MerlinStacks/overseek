@@ -58,6 +58,15 @@ describe('order webhook customer totals', () => {
         });
     });
 
+    it('ignores an older webhook after a newer sync without emitting or indexing it', async () => {
+        tx.wooOrder.findUnique.mockResolvedValue({ status: 'completed', rawData: { date_modified_gmt: '2026-05-01T11:00:00' } });
+        await processWebhookPayload('a', 'order.updated', { ...order, status: 'processing',
+            date_modified: '2026-05-01T18:00:00', date_modified_gmt: '2026-05-01T10:00:00Z' });
+        expect(tx.wooOrder.upsert).not.toHaveBeenCalled();
+        expect(recordOrderLifecycle).not.toHaveBeenCalled();
+        expect(IndexingService.indexOrder).not.toHaveBeenCalled();
+        expect(EventBus.emit).not.toHaveBeenCalled();
+    });
     it('creates the order and calculates totals before indexing or emitting', async () => {
         await processWebhookPayload('a', 'order.created', order);
         expect(tx.$queryRaw).toHaveBeenCalledWith(expect.anything(), 'order-totals:a');
@@ -101,7 +110,7 @@ describe('order webhook customer totals', () => {
         await processWebhookPayload('a', 'order.updated', { ...order, customer_id: newId, billing: { email: newEmail } });
         expect(tx.wooOrder.findUnique).toHaveBeenCalledWith({
             where: { accountId_wooId: { accountId: 'a', wooId: 12 } },
-            select: { wooId: true, status: true, wooCustomerId: true, billingEmail: true }
+            select: { wooId: true, status: true, wooCustomerId: true, billingEmail: true, rawData: true }
         });
         expect(tx.$executeRaw).toHaveBeenCalledWith(expect.anything(), 'a', ids, emails, ['contact'], 'a');
         expect(EventBus.emit).toHaveBeenCalledWith('status_changed', expect.objectContaining({ previousStatus: 'processing' }));

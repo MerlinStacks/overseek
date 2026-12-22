@@ -1,6 +1,5 @@
 import { Edit2, Trash2, Loader2, ArrowRight, RefreshCw } from 'lucide-react';
-import { useApi } from '../../hooks/useApi';
-import { useApiQuery } from '../../hooks/useApiQuery';
+import type { SegmentCount } from './useSegmentCounts';
 import type { SegmentCriteria } from './SegmentBuilder';
 
 export interface CustomerSegmentSummary {
@@ -13,25 +12,16 @@ export interface CustomerSegmentSummary {
     audienceSyncs?: { autoSyncEnabled: boolean }[];
 }
 
-export function CustomerSegmentCard({ segment, selected, refreshVersion, onEdit, onDelete, onPreview, onAdvertising }: {
+export function CustomerSegmentCard({ segment, selected, count, onEdit, onDelete, onPreview, onAdvertising }: {
     segment: CustomerSegmentSummary;
     selected: boolean;
-    refreshVersion: number;
+    count: SegmentCount;
     onEdit: () => void;
     onDelete: () => void;
     onPreview: () => void;
     onAdvertising: () => void;
 }) {
-    const api = useApi();
-    const { data, isLoading, error, refetch } = useApiQuery<{ count: number }>({
-        queryKey: ['segment-customer-count', api.accountId, segment.id, segment.updatedAt || JSON.stringify(segment.criteria), refreshVersion],
-        queryFn: async () => {
-            const result = await api.get<{ count: number }>(`/api/segments/${encodeURIComponent(segment.id)}/count`);
-            if (!Number.isInteger(result.count) || result.count < 0) throw new Error('Invalid segment count');
-            return result;
-        },
-        enabled: api.isReady, staleTime: 30000, refetchInterval: 60000
-    });
+    const { value, loading, error, retry } = count;
     const rules = segment.criteria?.rules?.length || 0;
     const campaigns = segment._count?.campaigns || 0;
     const syncing = segment.audienceSyncs?.some(sync => sync.autoSyncEnabled);
@@ -47,11 +37,11 @@ export function CustomerSegmentCard({ segment, selected, refreshVersion, onEdit,
         <h3 className="mt-2 text-lg font-semibold text-gray-900 dark:text-white">{segment.name}</h3>
         {segment.description && <p className="mt-1 line-clamp-2 text-sm text-gray-500 dark:text-slate-400">{segment.description}</p>}
         <div className="my-3" aria-live="polite" aria-atomic="true">
-            {isLoading ? <div className="flex min-h-14 items-center gap-2 text-sm text-gray-400"><Loader2 size={18} className="animate-spin" />Counting customers…</div> : <>
-                <p className="text-xl font-semibold tracking-tight text-gray-900 tabular-nums dark:text-white">{data ? data.count.toLocaleString() : '—'}</p>
-                <p className="mt-1 text-sm text-gray-500 dark:text-slate-400">{error && data ? 'Last count · refresh failed' : data?.count === 1 ? 'matching customer' : 'matching customers'}</p>
+            {loading ? <div className="flex min-h-14 items-center gap-2 text-sm text-gray-400"><Loader2 size={18} className="animate-spin" />Counting customers…</div> : <>
+                <p className="text-xl font-semibold tracking-tight text-gray-900 tabular-nums dark:text-white">{value?.toLocaleString() ?? '—'}</p>
+                <p className="mt-1 text-sm text-gray-500 dark:text-slate-400">{error && value !== undefined ? 'Last count · refresh failed' : value === 1 ? 'matching customer' : 'matching customers'}</p>
             </>}
-            {error && <p className="mt-2 flex items-center gap-2 text-xs text-red-600 dark:text-red-400">{data ? 'Could not refresh count.' : 'Count unavailable.'}<button onClick={() => void refetch()} className="inline-flex items-center gap-1 font-medium underline"><RefreshCw size={12} />Retry count</button></p>}
+            {error && <p className="mt-2 flex items-center gap-2 text-xs text-red-600 dark:text-red-400">{value !== undefined ? 'Could not refresh count.' : 'Count unavailable.'}<button onClick={retry} className="inline-flex items-center gap-1 font-medium underline"><RefreshCw size={12} />Retry count</button></p>}
         </div>
         <div className="mt-auto space-y-4">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-gray-500 dark:text-slate-400">

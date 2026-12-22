@@ -5,6 +5,7 @@
  * targeted cache invalidation per data type.
  */
 
+import type { QueryAnalytics, SearchAnalyticsResponse } from '@overseek/core';
 import { useSeoQuery as useApiQuery, useSeoMutation as useApiMutation } from './useSeoTransport';
 import { useApi } from './useApi';
 import { decodeSeoStatus, decodeSearchAnalytics, decodeMovers, decodeTrackedKeywords, decodeHistory, decodeRecommendations } from './seoValidation';
@@ -37,15 +38,6 @@ interface SearchConsoleStatus {
     sites: Array<{ id: string; siteUrl: string; createdAt: string }>;
     defaultSiteUrl?: string | null;
     authError?: boolean;
-}
-
-/** Query-level analytics row */
-interface QueryAnalytics {
-    query: string;
-    clicks: number;
-    impressions: number;
-    ctr: number;
-    position: number;
 }
 
 /** Low-hanging fruit opportunity */
@@ -126,7 +118,7 @@ export function useSetDefaultSite() {
 export function useSearchAnalytics(days: number = 28, siteUrl?: string, enabled = true) {
     const api = useApi();
 
-    return useApiQuery<{ queries: QueryAnalytics[]; count: number }>({
+    return useApiQuery<SearchAnalyticsResponse>({
         queryKey: scKey('analytics', days, siteUrl),
         queryFn: async signal => decodeSearchAnalytics(await api.get(withQuery('/api/search-console/analytics', { days, siteUrl }), { signal })),
         enabled: api.isReady && enabled,

@@ -20,6 +20,7 @@ describe('PO inbound invalidation atomicity and lock order', () => {
             const staged = structuredClone(state);
             const tx = {
                 receiptAccount: { findUnique: async () => null, upsert: async () => ({ accountId: 'a' }) },
+                receiptLegacyWork: { create: async () => ({ id: 'receipt' }), findFirst: async () => ({ sourceType: 'po_receipt_v1', targets: [] }) },
                 $queryRaw: async () => { events.push('account-lock'); return []; },
                 $executeRaw: async () => { events.push('po-lock'); },
                 deliverySyncAccount: { upsert: async () => { events.push('dirty'); if (failIntent) throw new Error('dirty unavailable'); staged.dirty++; } },

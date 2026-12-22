@@ -1,5 +1,41 @@
 # September 2026 db-push migration-history repair
 
+**Image compatibility:** This procedure requires the reviewed September image.
+The current checkout has additional migrations and a different Prisma schema,
+so the pinned incident repair refuses it. Empty databases use a separate path.
+
+## Fresh databases
+
+Create a PostgreSQL database with an empty `public` schema. Configure
+`DATABASE_URL` in the environment or `server/.env` and run `npm run db:migrate`
+at the repository root. The API container runs the same script before startup.
+Direct `prisma migrate deploy` on an empty database fails at the January SMS
+migration because earlier migrations never created `ConversationChannel`.
+
+The wrapper takes Prisma's advisory lock before checking for a ledger. If one
+exists, normal Prisma deployment handles it, including any previous failures.
+Without a ledger, untracked application tables, views, types or functions block
+installation. Use a separate empty database if a previous attempt already
+created part of the schema. Never clear an existing database to force this path.
+
+On an empty database the wrapper creates the September schema, restores custom
+SQL from the original migrations, and records the first 60 checksums in one
+transaction. It then runs `migrate deploy` for every subsequent migration.
+`MIGRATION_AUTO_REPAIR=false` disables incident recovery only. The container's
+`MIGRATION_RECOVERY_MODE=hold` skips both bootstrap and deployment.
+
+`server/prisma/fresh-install-20260923.sql` is a frozen artifact. Its source is
+`server/prisma/schema.prisma` at `13e59a35` (SHA-256 `bd576b4a0c8416ffed0a54aebda8cae72e854b73eaa4751581eb9435d829c9e5`).
+Prisma 7.8.0 generated it with `migrate diff --from-empty --to-schema <snapshot>
+--script`, omitting the first three lines (schema creation) and final blank
+line. Add future changes as new migrations; do not regenerate this file from
+the current schema. The wrapper checks the snapshot and original history hashes.
+
+For the integration test set `FRESH_INSTALL_TEST_DATABASE_URL` to a **new**
+disposable database on `127.0.0.1` named `fresh_install_test_<suffix>` and run
+`node --test server/scripts/tests/fresh-install.native.test.js`. It leaves
+the installed database and test rows available for inspection.
+
 ## Incident and scope
 
 Production reported Prisma P3009 for `20260107000000_add_widget_sort_order`.
@@ -18,7 +54,7 @@ successful migration records are not modified.
 Startup now uses `server/scripts/startup_migrations.js`. Recovery is enabled by
 default in the new image; existing stack environment files need no new setting.
 
-1. Run normal `prisma migrate deploy`. Healthy and fresh installs use this path.
+1. Run normal `prisma migrate deploy` after the fresh-install check.
 2. Retry Prisma connection/timeout errors P1001, P1002, P1017 and P1008 up to
    three times, five seconds apart. Other errors are not treated as transient.
 3. On P3009/P3018, attempt the pinned repair once per startup. It requires the

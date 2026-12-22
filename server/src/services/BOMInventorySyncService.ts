@@ -99,6 +99,25 @@ interface EffectiveStockResult {
     }[];
 }
 
+type StockRequirement = Omit<EffectiveStockResult['components'][number], 'buildableUnits'>;
+
+/** Pool repeated requirements against their physical stock owner before rounding. */
+function calculateBottleneck(requirements: StockRequirement[]) {
+    const pooled = new Map<string, StockRequirement>();
+    for (const row of requirements) {
+        const key = `${row.childProductId}:${row.childWooId}`;
+        const existing = pooled.get(key);
+        if (existing) existing.requiredQty += row.requiredQty;
+        else pooled.set(key, { ...row });
+    }
+    const components = Array.from(pooled.values(), row => ({
+        ...row,
+        buildableUnits: Math.floor(row.childStock / row.requiredQty)
+    }));
+    const minBuildableUnits = components.reduce((min, row) => Math.min(min, row.buildableUnits), Infinity);
+    return { components, minBuildableUnits };
+}
+
 interface SyncResult {
     success: boolean;
     productId: string;
@@ -388,8 +407,7 @@ export class BOMInventorySyncService {
         );
 
         // Calculate effective stock based on each child component
-        const components: EffectiveStockResult['components'] = [];
-        let minBuildableUnits = Infinity;
+        const requirements: StockRequirement[] = [];
 
         for (const bomItem of bom.items) {
             // Supplier catalogue rows contribute cost only and do not constrain stock.
@@ -550,23 +568,7 @@ export class BOMInventorySyncService {
                 }
 
                 if (repairMode && (!Number.isSafeInteger(childStock) || Math.abs(childStock) > 2147483647)) throw new Error('BOM_REPAIR_COMPONENT_INVALID: component stock is unknown or outside supported bounds');
-                // Calculate buildable units from this component
-                const buildableUnits = Math.floor(childStock / requiredQty);
-
-                components.push({
-                    childProductId,
-                    childName,
-                    childWooId,
-                    requiredQty,
-                    childStock,
-                    buildableUnits
-                });
-
-                // Track the minimum (bottleneck)
-                if (buildableUnits < minBuildableUnits) {
-                    minBuildableUnits = buildableUnits;
-                }
-
+                requirements.push({ childProductId, childName, childWooId, requiredQty, childStock });
             } catch (err) {
                 if (requireLiveStock) throw err;
                 Logger.error(`[BOMInventorySync] Failed to process component in BOM`, {
@@ -580,24 +582,7 @@ export class BOMInventorySyncService {
             }
         }
 
-        // Duplicate rows for the same stock leaf are cumulative requirements,
-        // not independent bottlenecks.
-        const aggregatedComponents = new Map<string, EffectiveStockResult['components'][number]>();
-        for (const component of components) {
-            const key = `${component.childProductId}:${component.childWooId}`;
-            const existing = aggregatedComponents.get(key);
-            if (existing) {
-                existing.requiredQty += component.requiredQty;
-                existing.buildableUnits = Math.floor(existing.childStock / existing.requiredQty);
-            } else {
-                aggregatedComponents.set(key, { ...component });
-            }
-        }
-        components.splice(0, components.length, ...aggregatedComponents.values());
-        minBuildableUnits = components.reduce(
-            (minimum, component) => Math.min(minimum, component.buildableUnits),
-            Infinity
-        );
+        const { components, minBuildableUnits } = calculateBottleneck(requirements);
 
         // If no valid components found
         if (components.length === 0 || minBuildableUnits === Infinity) {
@@ -700,8 +685,7 @@ export class BOMInventorySyncService {
         const currentWooStock = target?.stockQuantity ?? rawData?.stock_quantity ?? null;
 
         // Calculate effective stock based on each child component using local data only
-        const components: EffectiveStockResult['components'] = [];
-        let minBuildableUnits = Infinity;
+        const requirements: StockRequirement[] = [];
 
         for (const bomItem of bom.items) {
             if (bomItem.supplierItemId && !bomItem.childProductId && !bomItem.internalProductId) continue;
@@ -747,38 +731,10 @@ export class BOMInventorySyncService {
                 continue;
             }
 
-            const buildableUnits = Math.floor(childStock / requiredQty);
-
-            components.push({
-                childProductId,
-                childName,
-                childWooId,
-                requiredQty,
-                childStock,
-                buildableUnits
-            });
-
-            if (buildableUnits < minBuildableUnits) {
-                minBuildableUnits = buildableUnits;
-            }
+            requirements.push({ childProductId, childName, childWooId, requiredQty, childStock });
         }
 
-        const aggregatedComponents = new Map<string, EffectiveStockResult['components'][number]>();
-        for (const component of components) {
-            const key = `${component.childProductId}:${component.childWooId}`;
-            const existing = aggregatedComponents.get(key);
-            if (existing) {
-                existing.requiredQty += component.requiredQty;
-                existing.buildableUnits = Math.floor(existing.childStock / existing.requiredQty);
-            } else {
-                aggregatedComponents.set(key, { ...component });
-            }
-        }
-        components.splice(0, components.length, ...aggregatedComponents.values());
-        minBuildableUnits = components.reduce(
-            (minimum, component) => Math.min(minimum, component.buildableUnits),
-            Infinity
-        );
+        const { components, minBuildableUnits } = calculateBottleneck(requirements);
 
         if (components.length === 0 || minBuildableUnits === Infinity) {
             return null;

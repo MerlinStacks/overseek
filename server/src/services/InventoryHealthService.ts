@@ -5,6 +5,7 @@
  * Extracted from InventoryService.ts for maintainability.
  */
 
+import type { InventoryHealthItem } from '@overseek/core';
 import { Logger } from '../utils/logger';
 import { prisma } from '../utils/prisma';
 import { REVENUE_STATUSES } from '../constants/orderStatus';
@@ -18,21 +19,11 @@ function escapeHtml(value: string): string {
     return value.replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
 }
 
-interface AtRiskProduct {
-    id: string;
-    wooId: number;
-    name: string;
-    image: string | null;
-    stock: number;
-    velocity: string;
-    daysRemaining: number;
-}
-
 /**
  * Check inventory health based on sales velocity (30 days).
  * Returns at-risk products even if InventorySettings haven't been configured.
  */
-export async function checkInventoryHealth(accountId: string): Promise<AtRiskProduct[]> {
+export async function checkInventoryHealth(accountId: string): Promise<InventoryHealthItem[]> {
     if (!accountId?.trim()) throw new Error('Account ID required');
     // Get Inventory Settings (use defaults if not configured)
     const settings = await prisma.inventorySettings.findUnique({ where: { accountId } });
@@ -82,7 +73,7 @@ export async function checkInventoryHealth(accountId: string): Promise<AtRiskPro
         select: { id: true, wooId: true, name: true, mainImage: true, rawData: true, manageStock: true, stockQuantity: true }
     });
 
-    const atRisk: AtRiskProduct[] = [];
+    const atRisk: InventoryHealthItem[] = [];
 
     for (const p of products) {
         const raw = p.rawData as any;

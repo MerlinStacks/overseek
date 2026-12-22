@@ -2,7 +2,7 @@ import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import segmentsRoutes from './segments';
 
-const mocks = vi.hoisted(() => ({ getSegment: vi.fn(), getSegmentCount: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getSegment: vi.fn(), getSegmentCount: vi.fn(), getSegmentCounts: vi.fn() }));
 vi.mock('../services/SegmentService', () => ({ segmentService: mocks }));
 vi.mock('./segmentAudiences', () => ({ segmentAudienceRoutes: async () => {} }));
 vi.mock('./nativeAudiences', () => ({ nativeAudienceRoutes: async () => {} }));
@@ -24,6 +24,20 @@ describe('Customer segment count endpoint', () => {
     });
     afterEach(async () => { await app.close(); });
     const headers = { authorization: 'Bearer test' };
+    it('uses authenticated scope and never fabricates zeroes for absent IDs', async () => {
+        mocks.getSegmentCounts.mockResolvedValue({ empty: 0 });
+        const response = await app.inject({ method: 'POST', url: '/api/segments/counts', headers, payload: { ids: ['empty', 'empty', 'foreign'] } });
+        expect(response.json()).toEqual({ counts: { empty: 0 } });
+        expect(response.headers['cache-control']).toBe('no-store');
+        expect(mocks.getSegmentCounts).toHaveBeenCalledWith('tenant', ['empty', 'foreign']);
+    });
+    it('rejects oversized batches and client-supplied tenant overrides', async () => {
+        for (const payload of [{ ids: Array(101).fill('x') }, { accountId: 'other', ids: ['x'] }]) {
+            const response = await app.inject({ method: 'POST', url: '/api/segments/counts', headers, payload });
+            expect(response.statusCode).toBe(400);
+        }
+        expect(mocks.getSegmentCounts).not.toHaveBeenCalled();
+    });
     it('returns the authoritative matching-customer count, scoped to the account', async () => {
         const result = await app.inject({ url: '/api/segments/segment/count', headers });
         expect(result.statusCode).toBe(200);

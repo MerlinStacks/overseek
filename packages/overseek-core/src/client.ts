@@ -25,10 +25,29 @@ import type {
   ReviewListParams,
   ReviewListResponse,
   SearchConsoleParams,
+  SearchAnalyticsResponse,
   KeywordRanking,
   SyncStatus,
   DateRangeParams,
 } from './types';
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isInventoryItem(item: unknown): item is InventoryHealthItem {
+  return isRecord(item) && typeof item.id === 'string' && Number.isSafeInteger(item.wooId)
+    && typeof item.name === 'string' && (item.image === null || typeof item.image === 'string')
+    && Number.isFinite(item.stock) && typeof item.velocity === 'string' && /^\d+\.\d{2}$/.test(item.velocity)
+    && Number.isSafeInteger(item.daysRemaining);
+}
+
+function isSearchAnalytics(data: unknown): data is SearchAnalyticsResponse {
+  return isRecord(data) && Array.isArray(data.queries) && data.count === data.queries.length
+    && data.queries.every(row => isRecord(row) && typeof row.query === 'string'
+      && Number.isSafeInteger(row.clicks) && Number.isSafeInteger(row.impressions)
+      && Number.isFinite(row.ctr) && Number.isFinite(row.position));
+}
 
 export class OverseekClient {
   private baseUrl: string;
@@ -146,7 +165,11 @@ export class OverseekClient {
   // ── Inventory ───────────────────────────────
 
   async getInventoryHealth(): Promise<InventoryHealthItem[]> {
-    return this.request<InventoryHealthItem[]>('/api/inventory/health');
+    const items = await this.request<unknown>('/api/inventory/health');
+    if (!Array.isArray(items) || !items.every(isInventoryItem)) {
+      throw new TypeError('Invalid inventory health response');
+    }
+    return items;
   }
 
   async getInventorySettings(): Promise<InventorySettings> {
@@ -183,8 +206,21 @@ export class OverseekClient {
 
   // ── Search Console ──────────────────────────
 
-  async getKeywordRankings(params?: SearchConsoleParams): Promise<KeywordRanking[]> {
-    return this.request<KeywordRanking[]>('/api/search-console/keywords', params as Record<string, unknown>);
+  async getKeywordRankings(params: SearchConsoleParams = {}): Promise<KeywordRanking[]> {
+    const { days, siteUrl, limit } = params;
+    if ('startDate' in params || 'endDate' in params) {
+      throw new RangeError('Search Console supports days instead of startDate/endDate');
+    }
+    if (days !== undefined && (!Number.isInteger(days) || days < 1 || days > 365)) {
+      throw new RangeError('days must be an integer from 1 to 365');
+    }
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) {
+      throw new RangeError('limit must be a non-negative integer');
+    }
+    const data = await this.request<unknown>('/api/search-console/analytics', { days, siteUrl });
+    if (!isSearchAnalytics(data)) throw new TypeError('Invalid search analytics response');
+    return data.queries.slice(0, limit).map(({ query, position, clicks, impressions, ctr }) =>
+      ({ keyword: query, position, clicks, impressions, ctr }));
   }
 
   // ── Sync Status ─────────────────────────────

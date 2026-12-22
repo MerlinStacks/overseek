@@ -225,12 +225,11 @@ interface Props {
     onFlowChange?: (flow: { nodes: Node[], edges: Edge[] }) => void;
     onUndoRedoStateChange?: (state: { canUndo: boolean; canRedo: boolean }) => void;
     onUndoRedoHandlersChange?: (handlers: { undo: () => void; redo: () => void }) => void;
-    invalidNodeIds?: string[];
     flowId?: string;
     onViewNodeAnalytics?: (nodeId: string) => void;
 }
 
-const FlowBuilderContent: React.FC<Props> = ({ initialFlow, onFlowChange, onUndoRedoStateChange, onUndoRedoHandlersChange, invalidNodeIds = [], flowId, onViewNodeAnalytics }) => {
+const FlowBuilderContent: React.FC<Props> = ({ initialFlow, onFlowChange, onUndoRedoStateChange, onUndoRedoHandlersChange, flowId, onViewNodeAnalytics }) => {
     const { hasPermission } = usePermissions();
     const canInsert = hasPermission('manage_marketing');
     const reactFlowWrapper = useRef<HTMLDivElement>(null);
@@ -941,12 +940,13 @@ const FlowBuilderContent: React.FC<Props> = ({ initialFlow, onFlowChange, onUndo
     }, [edges, handleOpenInsertEdgePopup]);
 
     const renderNodes = useMemo(() => {
-        const invalidSet = new Set(invalidNodeIds);
+        const connectedSources = new Set(edges.map(edge => edge.source));
+        const multipleTriggers = flowIssues.some(issue => issue.id === 'multiple-triggers');
 
         return nodes.map((node) => {
-            const hasOutgoing = edges.some((edge) => edge.source === node.id);
-            const canAddFromNode = node.type === 'condition' ? false : !hasOutgoing;
-            const hasError = invalidSet.has(node.id);
+            const canAddFromNode = node.type !== 'condition' && !connectedSources.has(node.id);
+            const issues = flowIssuesByNode[node.id] || [];
+            const hasError = (multipleTriggers && node.type === 'trigger') || issues.some(issue => issue.severity === 'blocking');
             const existingClassNames = (node.className || '')
                 .split(' ')
                 .filter((className) => className && className !== INVALID_NODE_CLASS)
@@ -966,11 +966,11 @@ const FlowBuilderContent: React.FC<Props> = ({ initialFlow, onFlowChange, onUndo
                     onDelete: onNodeDelete,
                     onViewAnalytics: onViewNodeAnalytics,
                     density: flowDensity,
-                    issues: flowIssuesByNode[node.id] || [],
+                    issues,
                 },
             };
         });
-    }, [nodes, edges, invalidNodeIds, handleOpenStepPopup, handleOpenConditionBranchPopup, onNodeDelete, onViewNodeAnalytics, flowDensity, flowIssuesByNode]);
+    }, [nodes, edges, flowIssues, handleOpenStepPopup, handleOpenConditionBranchPopup, onNodeDelete, onViewNodeAnalytics, flowDensity, flowIssuesByNode]);
 
     return (
             <div className="h-full w-full relative">

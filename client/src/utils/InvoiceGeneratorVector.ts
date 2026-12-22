@@ -322,7 +322,8 @@ export async function generateVectorInvoicePDF(
             if (item.logo && logoDataUrl && !logoCache.has(item.logo)) logoCache.set(item.logo, logoDataUrl);
             if (logoDataUrl) {
                 try {
-                    doc.addImage(logoDataUrl, 'PNG', box.x + 1, pageInfo.y + 1, Math.min(34, box.w * 0.35), Math.min(box.h - 2, 16), undefined, 'FAST');
+                    const format = /^data:image\/jpe?g/i.test(logoDataUrl) ? 'JPEG' : 'PNG';
+                    doc.addImage(logoDataUrl, format, box.x + 1, pageInfo.y + 1, Math.min(34, box.w * 0.35), Math.min(box.h - 2, 16), undefined, 'FAST');
                 } catch {
                     // Ignore image parsing errors
                 }

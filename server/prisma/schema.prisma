@@ -2282,6 +2282,7 @@ model MarketingCampaign {
   scheduledAt DateTime?
   sentAt      DateTime?
   scheduleTimezone String? // Explicit wall-clock zone used when scheduling
+  dispatchJobId String? // Only this queue occurrence may send or settle the campaign
 
   segmentId String?
   segment   CustomerSegment? @relation(fields: [segmentId], references: [id])

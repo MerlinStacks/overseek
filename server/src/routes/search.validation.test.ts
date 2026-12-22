@@ -12,6 +12,12 @@ describe('search request validation and authorization', () => {
     const headers = { 'x-account-id': 'tenant' };
     beforeEach(async () => { vi.resetAllMocks(); mocks.semantic.mockResolvedValue([]); mocks.batch.mockResolvedValue(2); mocks.membership.mockResolvedValue({ role: 'ADMIN' }); app = Fastify(); await app.register(routes); });
     afterEach(async () => { await app.close(); });
+    it('reports search outages without leaking provider details', async () => {
+        mocks.global.mockRejectedValue(new Error('private provider failure'));
+        const result = await app.inject({ url: '/global?q=shirt', headers });
+        expect(result.statusCode).toBe(503);
+        expect(result.body).not.toContain('private provider');
+    });
     it.each(['-1', '0', '1.5', 'NaN', '1000', '10abc'])('rejects invalid search limit %s before provider calls', async limit => {
         expect((await app.inject({ url: `/semantic?q=query&limit=${limit}`, headers })).statusCode).toBe(400);
         expect((await app.inject({ url: `/similar/product?limit=${limit}`, headers })).statusCode).toBe(400);

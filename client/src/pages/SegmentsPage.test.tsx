@@ -25,7 +25,7 @@ vi.mock('../components/segments/NativeAudienceForm', () => ({ NativeAudienceForm
 describe('Unified Segments workspace', () => {
     beforeEach(() => {
         vi.clearAllMocks();
-        vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => ({ ok: true, json: async () => url.endsWith('/count') ? { count: 1234 } : [{ id: 'customer', name: 'Recent customers', description: 'Purchased recently', criteria: { type: 'AND', rules: [] } }] })));
+        vi.stubGlobal('fetch', vi.fn().mockImplementation(async (url: string) => ({ ok: true, json: async () => url.endsWith('/counts') ? { counts: { customer: 1234 } } : [{ id: 'customer', name: 'Recent customers', description: 'Purchased recently', criteria: { type: 'AND', rules: [] } }] })));
     });
     afterEach(() => vi.unstubAllGlobals());
     function setup() {

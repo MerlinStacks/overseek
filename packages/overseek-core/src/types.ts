@@ -157,12 +157,16 @@ export interface ProductRankingParams {
 // ── Inventory ──────────────────────────────────
 
 export interface InventoryHealthItem {
-  productId: string;
-  productName: string;
-  sku: string;
-  stockQuantity: number;
-  riskLevel: string;
-  daysOfStock?: number;
+  /** Local parent product ID, also used for variations. */
+  id: string;
+  /** WooCommerce product or variation ID. */
+  wooId: number;
+  name: string;
+  image: string | null;
+  stock: number;
+  /** Units sold per day, formatted to two decimal places. */
+  velocity: string;
+  daysRemaining: number;
 }
 
 export interface InventorySettings {
@@ -251,16 +255,30 @@ export interface ReviewListResponse {
 
 // ── Search Console ─────────────────────────────
 
-export interface KeywordRanking {
-  keyword: string;
+export interface QueryAnalytics {
+  query: string;
   position: number;
   clicks: number;
   impressions: number;
+  /** Percentage, not a fraction. */
   ctr: number;
+}
+
+export interface SearchAnalyticsResponse {
+  queries: QueryAnalytics[];
+  count: number;
+}
+
+export interface KeywordRanking extends Omit<QueryAnalytics, 'query'> {
+  keyword: string;
   url?: string;
 }
 
-export interface SearchConsoleParams extends DateRangeParams {
+export interface SearchConsoleParams {
+  /** Rolling window of 1–365 days, default 28. */
+  days?: number;
+  siteUrl?: string;
+  /** Applied locally to the server's first 500 queries. */
   limit?: number;
 }
 

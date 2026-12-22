@@ -201,41 +201,45 @@ async function findPurchaseEventsForOrderIds(accountId: string, orderIds: number
     });
 }
 
-async function findSessionAttributionForOrder(order: {
-    accountId: string;
+type AttributionOrder = {
+    wooId: number;
     billingEmail: string | null;
     wooCustomerId: number | null;
     dateCreated: Date;
-}): Promise<BasicAttribution | null> {
-    const email = order.billingEmail?.toLowerCase().trim();
-    const identityFilters: Prisma.AnalyticsSessionWhereInput[] = [];
+};
 
-    if (email) {
-        identityFilters.push({ email: { equals: email, mode: 'insensitive' } });
-    }
-
-    if (order.wooCustomerId) {
-        identityFilters.push({ wooCustomerId: order.wooCustomerId });
-    }
-
-    if (identityFilters.length === 0) {
-        return null;
-    }
-
-    const session = await prisma.analyticsSession.findFirst({
-        where: {
-            accountId: order.accountId,
-            OR: identityFilters,
-            lastActiveAt: {
-                lte: new Date(order.dateCreated.getTime() + 24 * 60 * 60 * 1000),
-                gte: new Date(order.dateCreated.getTime() - 30 * 24 * 60 * 60 * 1000),
-            },
-        },
-        select: ATTRIBUTION_SESSION_SELECT,
-        orderBy: { lastActiveAt: 'desc' },
-    });
-
-    return session ? mapSessionToBasicAttribution(session) : null;
+async function findSessionAttributions(accountId: string, orders: AttributionOrder[]) {
+    const candidates = orders.filter(order => order.billingEmail?.trim() || order.wooCustomerId);
+    const result = new Map<number, BasicAttribution | null>();
+    if (!candidates.length) return result;
+    const values = candidates.map(order => Prisma.sql`(
+        ${order.wooId}::int, ${order.billingEmail?.trim() || null}::text,
+        ${order.wooCustomerId || null}::int, ${order.dateCreated.toISOString()}::timestamp
+    )`);
+    // Separate equality joins let PostgreSQL match both kinds of identity in
+    // bulk. Limit each order to its latest match across both branches.
+    type Match = Parameters<typeof mapSessionToBasicAttribution>[0] & { wooId: number };
+    const matches = await prisma.$queryRaw<Match[]>(Prisma.sql`
+        WITH candidates(oid, email, customer, placed) AS (VALUES ${Prisma.join(values)}),
+        matches AS (
+            SELECT c.oid, s.id, s."lastActiveAt"
+            FROM candidates c JOIN "AnalyticsSession" s ON lower(s.email) = lower(c.email)
+            WHERE s."accountId" = ${accountId}
+              AND s."lastActiveAt" BETWEEN c.placed - interval '30 days' AND c.placed + interval '24 hours'
+            UNION ALL
+            SELECT c.oid, s.id, s."lastActiveAt"
+            FROM candidates c JOIN "AnalyticsSession" s ON s."wooCustomerId" = c.customer
+            WHERE s."accountId" = ${accountId}
+              AND s."lastActiveAt" BETWEEN c.placed - interval '30 days' AND c.placed + interval '24 hours'
+        ), latest AS (
+            SELECT DISTINCT ON (oid) oid, id FROM matches ORDER BY oid, "lastActiveAt" DESC, id DESC
+        )
+        SELECT latest.oid AS "wooId", s."firstTouchSource", s."lastTouchSource", s."utmSource",
+            s."utmMedium", s."utmCampaign", s.referrer, s.country, s.city, s."deviceType", s.browser, s.os
+        FROM latest JOIN "AnalyticsSession" s ON s.id = latest.id
+    `);
+    for (const session of matches) result.set(session.wooId, mapSessionToBasicAttribution(session));
+    return result;
 }
 
 const attributionRoutes: FastifyPluginAsync = async (fastify) => {
@@ -258,7 +262,6 @@ const attributionRoutes: FastifyPluginAsync = async (fastify) => {
                 where: { accountId, wooId: { in: ids } },
                 select: { accountId: true, wooId: true, rawData: true, billingEmail: true, wooCustomerId: true, dateCreated: true }
             });
-            const wooIds = new Set(orders.map(o => o.wooId));
             const orderMap = new Map(orders.map((order) => [order.wooId, order]));
 
             // 2. Query purchase events by denormalized orderId with payload fallback for legacy/string IDs.
@@ -277,20 +280,23 @@ const attributionRoutes: FastifyPluginAsync = async (fastify) => {
 
             // 4. Build result
             const result: Record<number, BasicAttribution | null> = {};
+            const unresolved: AttributionOrder[] = [];
 
             for (const wooId of ids) {
-                if (!wooIds.has(wooId)) {
+                const order = orderMap.get(wooId);
+                if (!order) {
                     result[wooId] = null;
                     continue;
                 }
 
                 const matched = eventMap.get(wooId);
-                const order = orderMap.get(wooId);
                 result[wooId] = matched
                     ? mapEventToBasicAttribution(matched)
-                    : mapWooOrderAttribution(order?.rawData)
-                    || (order ? await findSessionAttributionForOrder(order) : null);
+                    : mapWooOrderAttribution(order.rawData);
+                if (!matched && !result[wooId]) unresolved.push(order);
             }
+            const fallback = await findSessionAttributions(accountId, unresolved);
+            for (const [id, attribution] of fallback) result[id] = attribution;
 
             return { attributions: result };
         } catch (error) {
@@ -325,7 +331,7 @@ const attributionRoutes: FastifyPluginAsync = async (fastify) => {
                     os: matchedEvent.session.os
                 }
                 : mapWooOrderAttribution(order.rawData)
-                || await findSessionAttributionForOrder(order);
+                || (await findSessionAttributions(accountId, [order])).get(order.wooId) || null;
 
             return { attribution };
         } catch (error) {

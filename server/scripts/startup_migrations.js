@@ -3,8 +3,17 @@
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { automaticRepair } = require('./repair_migration_history');
+const { bootstrap } = require('./migration-repair/fresh-install');
 
-function deploy() {
+async function deploy() {
+    try {
+        if (await bootstrap(process.env.DATABASE_URL)) console.log('[Startup] Installed September baseline on empty database.');
+    } catch (error) {
+        if (['ECONNREFUSED', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN', '57P03', '55P03'].includes(error.code)) {
+            return { ok: false, output: 'P1001' };
+        }
+        throw error;
+    }
     const result = spawnSync(process.execPath, [require.resolve('prisma/build/index.js'),
         'migrate', 'deploy', '--config', './prisma/prisma.config.ts'], {
         cwd: path.resolve(__dirname, '..'), env: process.env, encoding: 'utf8',
@@ -47,6 +56,7 @@ async function run({ migrate = deploy, recover = automaticRepair,
     }
 }
 
+if (require.main === module) require('dotenv/config');
 if (require.main === module) run().catch(error => {
     // Connection errors may contain connection details; print SQLSTATE only.
     console.error(`[Startup] ${error.code ? `Database recovery failed (${error.code}).` : error.message}`);

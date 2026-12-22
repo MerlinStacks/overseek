@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
+import sharp from 'sharp';
 import { randomUUID } from 'crypto';
 import {
     DEFAULT_INVOICE_TEMPLATE_SETTINGS,
@@ -21,17 +22,40 @@ import {
 import { Logger } from '../utils/logger';
 import { prisma } from '../utils/prisma';
 import { getPublicUploadsDir, getUploadsDir } from '../utils/uploadPaths';
+import { assertSafeOutboundUrl } from '../utils/urlSafety';
 import { INVOICE_SEQUENCE_CHANGED, INVOICE_SOURCE_CHANGED_BEFORE_RENDER, InvoicePreReservationConflict } from './invoiceGenerationErrors';
 
 const INVOICE_DIR = path.join(getUploadsDir(), 'invoices');
+const MAX_REMOTE_LOGO_BYTES = 5 * 1024 * 1024;
 
 /**
- * Resolves a stored `/uploads/...` invoice asset URL against both the public
- * uploads root (new uploads) and the legacy uploads root, rejecting traversal.
+ * Resolves a stored `/uploads/...` (or full URL containing `/uploads/...`) invoice
+ * asset against both the public uploads root (new uploads) and the legacy uploads root,
+ * rejecting path traversal.
  */
-function resolveInvoiceUploadAssetPath(assetUrl: string): string | null {
-    if (!assetUrl.startsWith('/uploads/')) return null;
-    const relative = assetUrl.slice('/uploads/'.length);
+export function resolveInvoiceUploadAssetPath(assetUrl: string): string | null {
+    const trimmed = String(assetUrl || '').trim();
+    if (!trimmed) return null;
+
+    let pathname: string;
+    if (/^https?:\/\//i.test(trimmed)) {
+        try {
+            pathname = new URL(trimmed).pathname;
+        } catch {
+            return null;
+        }
+    } else {
+        pathname = trimmed.split(/[?#]/)[0];
+    }
+
+    if (!pathname.startsWith('/uploads/')) return null;
+
+    let relative: string;
+    try {
+        relative = decodeURIComponent(pathname.slice('/uploads/'.length));
+    } catch {
+        return null;
+    }
     if (!relative || relative.includes('..') || path.isAbsolute(relative)) return null;
 
     for (const root of [getPublicUploadsDir(), getUploadsDir()]) {
@@ -40,6 +64,60 @@ function resolveInvoiceUploadAssetPath(assetUrl: string): string | null {
         if (!candidate.startsWith(`${resolvedRoot}${path.sep}`)) continue;
         if (fs.existsSync(candidate)) return candidate;
     }
+    return null;
+}
+
+/**
+ * Normalizes any supported image (PNG, JPEG, WebP, GIF, SVG, 16-bit, grayscale+alpha, CMYK)
+ * into an 8-bit 3-channel sRGB PNG flattened onto white paper so PDFKit can always embed it.
+ */
+async function normalizeImageForPdf(input: string | Buffer): Promise<Buffer> {
+    return sharp(input, { limitInputPixels: 20_000_000, sequentialRead: true })
+        .rotate()
+        .flatten({ background: '#ffffff' })
+        .toColorspace('srgb')
+        .removeAlpha()
+        .png({ palette: false, compressionLevel: 6 })
+        .toBuffer();
+}
+
+async function loadPdfImageBuffer(assetUrl: string): Promise<Buffer | null> {
+    const trimmed = String(assetUrl || '').trim();
+    if (!trimmed) return null;
+
+    const localPath = resolveInvoiceUploadAssetPath(trimmed);
+    if (localPath) {
+        try {
+            return await normalizeImageForPdf(localPath);
+        } catch (error) {
+            Logger.warn('[InvoiceService] Failed to normalize local invoice image via sharp, falling back to raw bytes', { assetUrl: trimmed, error });
+            try {
+                return await fs.promises.readFile(localPath);
+            } catch {
+                return null;
+            }
+        }
+    }
+
+    if (/^https:\/\//i.test(trimmed)) {
+        try {
+            const safeUrl = await assertSafeOutboundUrl(trimmed);
+            const response = await fetch(safeUrl.href, {
+                signal: AbortSignal.timeout(5000),
+                redirect: 'follow',
+            });
+            if (!response.ok) return null;
+            const contentLength = Number(response.headers.get('content-length') || '0');
+            if (Number.isFinite(contentLength) && contentLength > MAX_REMOTE_LOGO_BYTES) return null;
+            const rawBuffer = Buffer.from(await response.arrayBuffer());
+            if (rawBuffer.length === 0 || rawBuffer.length > MAX_REMOTE_LOGO_BYTES) return null;
+            return await normalizeImageForPdf(rawBuffer);
+        } catch (error) {
+            Logger.warn('[InvoiceService] Failed to fetch remote invoice image', { assetUrl: trimmed, error });
+            return null;
+        }
+    }
+
     return null;
 }
 
@@ -515,13 +593,31 @@ export class InvoiceService {
             }
         }
 
+        const imageBuffers = new Map<string, Buffer>();
+        const imageUrls = new Set<string>();
+        for (const item of normalizedLayout.items || []) {
+            if (item?.type === 'header' && typeof item.logo === 'string' && item.logo.trim()) {
+                imageUrls.add(item.logo.trim());
+            }
+            if (item?.type === 'image' && typeof item.content === 'string' && item.content.trim()) {
+                imageUrls.add(item.content.trim());
+            }
+        }
+        if (imageUrls.size > 0) {
+            await Promise.all(Array.from(imageUrls).map(async (url) => {
+                const buffer = await loadPdfImageBuffer(url);
+                if (buffer) imageBuffers.set(url, buffer);
+            }));
+        }
+
         const invoiceContext = {
             number: invoiceNumber,
             issueDate: formatInvoiceDate(issueDate, mergedSettings),
             dueDate: formatInvoiceDate(dueDate, mergedSettings),
             paymentTermsDays: Math.max(0, termsDays),
             paymentUrl,
-            paymentQrBuffer
+            paymentQrBuffer,
+            imageBuffers
         };
 
         const reserved = await prisma.invoiceTemplate.updateMany({
@@ -579,6 +675,7 @@ export class InvoiceService {
             paymentTermsDays: number;
             paymentUrl?: string;
             paymentQrBuffer?: Buffer | null;
+            imageBuffers?: Map<string, Buffer>;
         },
         options: { layoutMode?: 'template' | 'operational-a4' } = {}
     ): Promise<void> {
@@ -815,16 +912,14 @@ export class InvoiceService {
 
                         if (itemConfig.logo) {
                             try {
-                                // Resolve relative URL to local file path
-                                const logoUrl: string = itemConfig.logo;
-                                if (logoUrl.startsWith('/uploads/')) {
-                                    const localPath = resolveInvoiceUploadAssetPath(logoUrl);
-                                    if (localPath) {
-                                        const logoHeight = Math.max(40, Math.min(60, availableHeight));
-                                        doc.image(localPath, x, startY, { width: logoWidth, height: logoHeight, fit: [logoWidth, logoHeight] });
-                                    } else {
-                                        Logger.warn('Logo file not found on disk', { logoUrl });
-                                    }
+                                const logoUrl = String(itemConfig.logo).trim();
+                                const logoSource: Buffer | string | null = invoiceContext?.imageBuffers?.get(logoUrl)
+                                    || resolveInvoiceUploadAssetPath(logoUrl);
+                                if (logoSource) {
+                                    const logoHeight = Math.max(40, Math.min(60, availableHeight));
+                                    doc.image(logoSource, x, startY, { fit: [logoWidth, logoHeight] });
+                                } else {
+                                    Logger.warn('Logo file not found on disk', { logoUrl });
                                 }
                             } catch (e) {
                                 Logger.warn('Failed to render logo in PDF', { error: e });
@@ -1237,16 +1332,15 @@ export class InvoiceService {
                         // Standalone image block
                         if (itemConfig.content) {
                             try {
-                                const imgUrl: string = itemConfig.content;
-                                if (imgUrl.startsWith('/uploads/')) {
-                                    const localPath = resolveInvoiceUploadAssetPath(imgUrl);
-                                    if (localPath) {
-                                        doc.image(localPath, x, startY, { width, fit: [width, 150] });
-                                        blockHeight = 150;
-                                    } else {
-                                        Logger.warn('Image file not found on disk', { imgUrl });
-                                        blockHeight = 20;
-                                    }
+                                const imgUrl = String(itemConfig.content).trim();
+                                const imgSource: Buffer | string | null = invoiceContext?.imageBuffers?.get(imgUrl)
+                                    || resolveInvoiceUploadAssetPath(imgUrl);
+                                if (imgSource) {
+                                    doc.image(imgSource, x, startY, { fit: [width, 150] });
+                                    blockHeight = 150;
+                                } else {
+                                    Logger.warn('Image file not found on disk', { imgUrl });
+                                    blockHeight = 20;
                                 }
                             } catch (e) {
                                 Logger.warn('Failed to render image in PDF', { error: e });
@@ -1297,8 +1391,38 @@ export class InvoiceService {
                 return blockHeight;
             };
 
-            const getItemByType = (type: string) => items.find((item: any) => item.type === type);
-            const headerConfig = getItemByType('header');
+            const activeItemIds = new Set<string>();
+            for (const entry of grid) {
+                if (typeof entry?.i !== 'string') continue;
+                activeItemIds.add(entry.i);
+                const cfg = getItemConfig(entry.i);
+                if (cfg?.type === 'row' && Array.isArray(cfg.children)) {
+                    for (const childId of cfg.children) {
+                        if (typeof childId === 'string') activeItemIds.add(childId);
+                    }
+                }
+            }
+            const activeItems = activeItemIds.size > 0
+                ? items.filter((item: any) => activeItemIds.has(item.id))
+                : items;
+            const getItemByType = (type: string) =>
+                activeItems.find((item: any) => item.type === type)
+                || items.find((item: any) => item.type === type);
+            const rawHeaderConfig =
+                activeItems.find((item: any) => item.type === 'header' && item.logo)
+                || activeItems.find((item: any) => item.type === 'header')
+                || items.find((item: any) => item.type === 'header' && item.logo)
+                || items.find((item: any) => item.type === 'header');
+            const imageLogoConfig =
+                activeItems.find((item: any) => item.type === 'image' && typeof item.content === 'string' && item.content.trim())
+                || items.find((item: any) => item.type === 'image' && typeof item.content === 'string' && item.content.trim());
+            const headerConfig = rawHeaderConfig
+                ? (!rawHeaderConfig.logo && imageLogoConfig?.content
+                    ? { ...rawHeaderConfig, logo: imageLogoConfig.content }
+                    : rawHeaderConfig)
+                : (imageLogoConfig?.content
+                    ? { type: 'header', logo: imageLogoConfig.content, businessDetails: '' }
+                    : undefined);
             const customerDetailsConfig = getItemByType('customer_details');
             const orderDetailsConfig = getItemByType('order_details');
             const orderTableConfig = getItemByType('order_table');

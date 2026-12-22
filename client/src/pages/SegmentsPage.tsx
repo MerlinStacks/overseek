@@ -14,6 +14,7 @@ import { PlatformSegmentCard } from '../components/segments/PlatformSegmentCard'
 import { usePlatformSegments } from '../components/segments/usePlatformSegments';
 import { NativeAudienceForm } from '../components/segments/NativeAudienceForm';
 import { CustomerSegmentCard } from '../components/segments/CustomerSegmentCard';
+import { useSegmentCounts } from '../components/segments/useSegmentCounts';
 
 interface Segment {
     id: string;
@@ -60,7 +61,7 @@ export function SegmentsPage({ embedded = false }: SegmentsPageProps) {
     const [isSaving, setIsSaving] = useState(false);
     const [advertisingSegmentId, setAdvertisingSegmentId] = useState<string | null>(null);
     const [createKind, setCreateKind] = useState<'choose' | 'WEBSITE' | 'LOOKALIKE' | null>(null);
-    const [countRefreshVersion, setCountRefreshVersion] = useState(0);
+    const counts = useSegmentCounts(segments, !isCreating && !editingSegment);
     const platform = usePlatformSegments();
     const navigate = useNavigate();
     const toast = useToast();
@@ -303,7 +304,7 @@ export function SegmentsPage({ embedded = false }: SegmentsPageProps) {
                     <p className="text-sm text-gray-500">Manage customer groups for targeted marketing</p>
                 </div>}
                 <div className="flex w-full flex-col gap-3 sm:w-auto sm:flex-row">
-                    <button onClick={() => { void fetchSegments(); void platform.refetch(); setCountRefreshVersion(version => version + 1); }} aria-label="Refresh segments" className="rounded-lg border border-gray-300 p-2 text-gray-600 hover:bg-gray-50"><RefreshCw size={18} /></button>
+                    <button onClick={() => { void fetchSegments(); void platform.refetch(); counts.refresh(); }} aria-label="Refresh segments" className="rounded-lg border border-gray-300 p-2 text-gray-600 hover:bg-gray-50"><RefreshCw size={18} /></button>
                     <div className="relative sm:w-72">
                         <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
                         <input
@@ -327,7 +328,7 @@ export function SegmentsPage({ embedded = false }: SegmentsPageProps) {
             {platform.error && <p role="alert" className="text-sm text-red-600">Could not load website and lookalike segments: {platform.error.message} <button onClick={() => void platform.refetch()} className="font-medium underline">Retry</button></p>}
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {visibleCustomers.map(segment => <CustomerSegmentCard key={segment.id} segment={segment} selected={selectedSegment?.id === segment.id} refreshVersion={countRefreshVersion}
+                {visibleCustomers.map(segment => <CustomerSegmentCard key={segment.id} segment={segment} selected={selectedSegment?.id === segment.id} count={counts.forSegment(segment.id)}
                     onEdit={() => { setSegmentName(segment.name); setSegmentDesc(segment.description || ''); setEditingSegment(segment); }}
                     onDelete={() => setSegmentToDelete(segment)} onPreview={() => void handlePreview(segment)} onAdvertising={() => setAdvertisingSegmentId(segment.id)} />)}
 

@@ -154,6 +154,12 @@ export class SchedulerService {
                     break;
 
                 // Marketing jobs
+                case 'reconcile-campaign-jobs': {
+                    const { MarketingService } = await import('../MarketingService');
+                    const report = await new MarketingService().reconcileCampaignJobs();
+                    if (report.needsReview) Logger.warn('Campaign reconciliation requires review', report);
+                    break;
+                }
                 case 'refresh-ad-audiences':
                     await (await import('../ads/AudienceSyncService')).AudienceSyncService.dispatch();
                     await (await import('../ads/NativeAudienceService')).NativeAudienceService.dispatchPending();

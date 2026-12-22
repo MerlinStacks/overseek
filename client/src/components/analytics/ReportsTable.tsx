@@ -15,6 +15,7 @@ interface ReportsTableRow {
     conversions?: number;
     exitRate?: number;
     domains?: string[];
+    domainCount?: number;
     source?: string;
     medium?: string;
     campaign?: string;
@@ -219,7 +220,13 @@ export const ReportsTable = ({ data, loading, activeView, dateRange = 'today' }:
                 <tbody className="divide-y divide-gray-50">
                     {visibleData.map((row, i) => (
                         <tr key={i} className="hover:bg-gray-50">
-                            {isChannels && <><td className="p-4 font-medium"><div className="flex items-center gap-2"><ChannelIcon channel={row.channel} /><span>{row.channel}</span>{row.domains && row.domains.length > 1 && <span className="text-xs font-normal text-gray-400" title={row.domains.join(', ')}>+{row.domains.length - 1}</span>}</div></td><td className="p-4 text-right">{row.sessions ?? 0}</td><td className="p-4 text-right">{row.conversions ?? 0}</td><td className="p-4 text-right">{(row.exitRate ?? 0).toFixed(2)}%</td></>}
+                            {isChannels && <><td className="p-4 font-medium"><div className="flex items-center gap-2">
+                                <ChannelIcon channel={row.channel} /><span>{row.channel}</span>
+                                {row.domains && (row.domainCount ?? row.domains.length) > 1 &&
+                                    <span className="text-xs font-normal text-gray-400" title={`Example referrers: ${row.domains.join(', ')}`}>
+                                        +{(row.domainCount ?? row.domains.length) - 1}
+                                    </span>}
+                            </div></td><td className="p-4 text-right">{row.sessions ?? 0}</td><td className="p-4 text-right">{row.conversions ?? 0}</td><td className="p-4 text-right">{(row.exitRate ?? 0).toFixed(2)}%</td></>}
                             {isCampaigns && <><td className="p-4 font-medium">{row.source} / {row.medium}</td><td className="p-4">{row.campaign}</td><td className="p-4 text-right">{row.sessions ?? 0}</td><td className="p-4 text-right">{row.conversions ?? 0}</td><td className="p-4 text-right">{formatCurrency(row.revenue ?? 0)}</td></>}
                             {isPages && <><td className="p-4 font-medium text-blue-600 truncate max-w-sm" title={row.url}>{row.url}</td><td className="p-4 text-gray-500 truncate max-w-xs">{row.title || 'Untitled'}</td><td className="p-4 text-right">{row.views ?? 0}</td><td className="p-4 text-right">{row.entries ?? 0}</td><td className="p-4 text-right">{row.exits ?? 0}</td><td className="p-4 text-right">{(row.exitRate ?? 0).toFixed(2)}%</td></>}
                             {isSearch && <><td className="p-4 font-medium">"{row.term}"</td><td className="p-4 text-right">{row.searches}</td></>}

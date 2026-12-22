@@ -33,7 +33,7 @@ export function OrdersPage() {
         page, setPage, limit, setLimit, totalPages,
         selectedOrderId, setSelectedOrderId,
         availableTags, tagColors, selectedTags, setSelectedTags,
-        showTagDropdown, setShowTagDropdown, attributions,
+        showTagDropdown, setShowTagDropdown, attributions, failedAttributions, retryAttributions,
         selectedStatus, setSelectedStatus, statusCountsKey,
         picklistStatus, setPicklistStatus, isGeneratingPicklist,
         currentAccount,
@@ -327,6 +327,8 @@ export function OrdersPage() {
                                                 </span>
                                             ) : attributions[order.id] === null ? (
                                                 <span className="text-xs text-gray-400">-</span>
+                                            ) : failedAttributions.has(order.id) ? (
+                                                <button type="button" className="text-xs underline" onClick={retryAttributions}>Retry attribution</button>
                                             ) : (
                                                 <span className="text-xs text-gray-300">...</span>
                                             )}

@@ -1,7 +1,9 @@
 import Fastify from 'fastify';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ transaction: vi.fn(), rootUpsert: vi.fn(), lock: vi.fn(), intent: vi.fn(), control: vi.fn() }));
-vi.mock('../utils/prisma', () => ({ prisma: { $transaction: mocks.transaction, accountFeature: { upsert: mocks.rootUpsert } } }));
+const account = vi.hoisted(() => ({ findUnique: vi.fn(), deleteMany: vi.fn() }));
+vi.mock('../utils/prisma', () => ({ prisma: { account, $transaction: mocks.transaction, accountFeature: { upsert: mocks.rootUpsert } } }));
+vi.mock('../utils/logger', () => ({ Logger: { error: vi.fn() } }));
 vi.mock('../middleware/auth', () => ({ requireAuthFastify: async () => {}, requireSuperAdminFastify: async () => {} }));
 vi.mock('../utils/auth', () => ({ generateToken: vi.fn() }));
 vi.mock('./admin/webhooks', () => ({ webhookAdminRoutes: async () => {} }));
@@ -11,6 +13,41 @@ vi.mock('./admin/geoip', () => ({ geoipRoutes: async () => {} }));
 vi.mock('./admin/diagnostics', () => ({ diagnosticsRoutes: async () => {} }));
 vi.mock('./admin/backup', () => ({ backupRoutes: async () => {} }));
 import adminRoutes from './admin';
+import { Logger } from '../utils/logger';
+
+describe('super admin account deletion', () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        account.findUnique.mockResolvedValue({ id: 'a', name: 'Store' });
+    });
+    async function remove(name?: string) {
+        const server = Fastify();
+        await server.register(adminRoutes);
+        try {
+            return await server.inject({ method: 'DELETE', url: '/accounts/a', payload: name ? { confirmAccountName: name } : undefined });
+        } finally { await server.close(); }
+    }
+    it('rejects missing or incorrect confirmation before writing', async () => {
+        expect((await remove()).statusCode).toBe(400);
+        expect((await remove('store')).statusCode).toBe(400);
+        expect(account.deleteMany).not.toHaveBeenCalled();
+    });
+    it('reports success only if the confirmed account was deleted', async () => {
+        account.deleteMany.mockResolvedValueOnce({ count: 0 }).mockResolvedValueOnce({ count: 1 });
+        expect((await remove('Store')).statusCode).toBe(409);
+        expect(account.deleteMany).toHaveBeenCalledWith({ where: { id: 'a', name: 'Store' } });
+        expect((await remove('Store')).json().success).toBe(true);
+    });
+    it('links a constraint conflict to the log without exposing database details', async () => {
+        account.deleteMany.mockRejectedValueOnce(Object.assign(new Error('private details'), { code: 'P2003' }));
+        const response = await remove('Store');
+        expect(response.statusCode).toBe(409);
+        expect(response.body).not.toContain('private details');
+        expect(Logger.error).toHaveBeenCalledWith('Failed to delete account', expect.objectContaining({
+            accountId: 'a', code: 'P2003', requestId: response.json().requestId,
+        }));
+    });
+});
 
 describe('admin delivery feature transaction', () => {
     beforeEach(() => vi.clearAllMocks());

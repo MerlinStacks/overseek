@@ -16,6 +16,8 @@ vi.mock('../../utils/logger', () => ({
 }));
 
 const prismaMocks = vi.hoisted(() => ({
+    marketingAutomation: { findMany: vi.fn() },
+    $queryRaw: vi.fn(),
     analyticsSession: {
         findMany: vi.fn(),
         updateMany: vi.fn()
@@ -39,6 +41,7 @@ import { MarketingScheduler } from './MarketingScheduler';
 
 describe('MarketingScheduler lifecycle ticker', () => {
     beforeEach(() => {
+        vi.clearAllMocks();
         vi.useFakeTimers();
     });
 
@@ -55,6 +58,30 @@ describe('MarketingScheduler lifecycle ticker', () => {
         MarketingScheduler.start();
 
         expect(lifecycleCheck).toHaveBeenCalledTimes(1);
+    });
+
+    it('shares a scan across thresholds, skips invalid windows and prevents overlapping ticks', async () => {
+        vi.setSystemTime(new Date('2026-06-01T00:00:00Z'));
+        prismaMocks.marketingAutomation.findMany.mockResolvedValue([30, 60, 'bad'].map(days => ({
+            accountId: 'store', id: String(days), triggerConfig: { daysWithoutPurchase: days }
+        })));
+        prismaMocks.$queryRaw.mockResolvedValue([{
+            wooId: 1, email: 'buyer@example.test', ordersCount: 2, totalSpent: '12.50',
+            lastPurchaseAt: new Date('2026-04-02T00:00:00Z')
+        }]);
+        await Promise.all([MarketingScheduler.checkLifecycleAutomations(), MarketingScheduler.checkLifecycleAutomations()]);
+        expect(prismaMocks.$queryRaw).toHaveBeenCalledTimes(1);
+        expect(automationEngineMock.processTrigger).toHaveBeenCalledTimes(1);
+        expect(automationEngineMock.processTrigger).toHaveBeenCalledWith('store', 'NO_PURCHASE_IN_X_DAYS',
+            expect.objectContaining({ automationId: '30', daysSinceLastPurchase: 60,
+                customer: expect.objectContaining({ totalSpent: 12.5 }) }));
+    });
+
+    it('allows a later scan after a database failure', async () => {
+        prismaMocks.marketingAutomation.findMany.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([]);
+        await expect(MarketingScheduler.checkLifecycleAutomations()).rejects.toThrow('offline');
+        await MarketingScheduler.checkLifecycleAutomations();
+        expect(prismaMocks.marketingAutomation.findMany).toHaveBeenCalledTimes(2);
     });
 
     it('identifies abandoned-cart enrollments by analytics session ID', async () => {

@@ -1,9 +1,10 @@
 import { Client } from '@elastic/elasticsearch';
 import * as dotenv from 'dotenv';
+import { elasticsearchUrl } from './env';
 dotenv.config({ quiet: true });
 
 export const esClient = new Client({
-    node: process.env.ELASTICSEARCH_URL || 'http://localhost:9200',
+    node: elasticsearchUrl(process.env),
     ...(process.env.NODE_ENV !== 'production' ? { tls: { rejectUnauthorized: false } } : {}),
 });
 

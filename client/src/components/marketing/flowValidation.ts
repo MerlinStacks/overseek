@@ -96,7 +96,13 @@ export function validateFlow(nodes: Node[], edges: Edge[]): FlowIssue[] {
         issues.push({ id: 'multiple-triggers', severity: 'blocking', message: 'Flow must have one trigger.' });
     }
 
+    const connected = new Set<string>();
+    const outgoingByNode = new Map<string, Edge[]>();
     edges.forEach((edge) => {
+        connected.add(edge.target);
+        const outgoing = outgoingByNode.get(edge.source);
+        if (outgoing) outgoing.push(edge);
+        else outgoingByNode.set(edge.source, [edge]);
         if (!nodeIds.has(edge.source) || !nodeIds.has(edge.target)) {
             issues.push({ id: `dangling-edge-${edge.id}`, severity: 'blocking', message: 'A connection points to a missing step.' });
         }
@@ -104,11 +110,14 @@ export function validateFlow(nodes: Node[], edges: Edge[]): FlowIssue[] {
 
     nodes.forEach((node) => {
         const config = getNodeConfig(node);
-        const incoming = edges.filter((edge) => edge.target === node.id);
-        const outgoing = edges.filter((edge) => edge.source === node.id);
+        const outgoing = outgoingByNode.get(node.id) ?? [];
 
-        if (node.type !== 'trigger' && incoming.length === 0) {
+        if (node.type !== 'trigger' && !connected.has(node.id)) {
             issues.push({ id: `disconnected-in-${node.id}`, nodeId: node.id, severity: 'blocking', message: 'This step is not connected to the flow.' });
+        }
+
+        if (node.type !== 'condition' && outgoing.length > 1) {
+            issues.push({ id: `duplicate-out-${node.id}`, nodeId: node.id, severity: 'blocking', message: 'This step has more than one outgoing path.' });
         }
 
         if (node.type === 'trigger' && outgoing.length === 0) {

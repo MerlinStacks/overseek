@@ -23,16 +23,32 @@ const AUTOMATIC_FAILURES = new Set([
 ]);
 const digest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 
-function loadMigrations() {
+function readHistory() {
     const dir = path.join(ROOT, 'prisma/migrations');
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         if (entry.isDirectory() && !fs.existsSync(path.join(dir, entry.name, 'migration.sql'))) {
             throw new Error(`Migration directory has no migration.sql: ${entry.name}`);
         }
     }
-    const migrations = fs.readdirSync(dir).sort().filter(name => fs.existsSync(path.join(dir, name, 'migration.sql')))
+    return fs.readdirSync(dir).sort().filter(name => fs.existsSync(path.join(dir, name, 'migration.sql')))
         .map(name => { const sql = fs.readFileSync(path.join(dir, name, 'migration.sql'), 'utf8'); return { name, sql, hash: digest(sql) }; });
-    if (digest(JSON.stringify(migrations.map(({ name, hash }) => ({ name, hash })))) !== HISTORY_HASH ||
+}
+
+function matchesSeptemberHistory(migrations) {
+    return digest(JSON.stringify(migrations.map(({ name, hash }) => ({ name, hash })))) === HISTORY_HASH;
+}
+
+// Only an empty installation can use the prefix. Incident repair must still
+// verify the entire image, including the live Prisma schema.
+function septemberHistory() {
+    const prefix = readHistory().filter(m => m.name <= '20260923140000_delivery_input_diagnostics');
+    if (!matchesSeptemberHistory(prefix)) throw new Error('Fresh-install migration history checksum mismatch.');
+    return prefix;
+}
+
+function loadMigrations() {
+    const migrations = readHistory();
+    if (!matchesSeptemberHistory(migrations) ||
         digest(fs.readFileSync(path.join(ROOT, 'prisma/schema.prisma'))) !== SCHEMA_HASH) {
         throw new Error('Repair specification does not match this image. Use the reviewed recovery image.');
     }
@@ -210,4 +226,4 @@ async function automaticRepair() {
     finally { await db.end(); }
 }
 if (require.main === module) main().catch(error => { console.error(`[Repair] ${error.message}`); process.exitCode = 1; });
-module.exports = { repair, loadMigrations, baselineSql, connectionUrl, automaticRepair };
+module.exports = { repair, loadMigrations, baselineSql, connectionUrl, automaticRepair, septemberHistory, readHistory };

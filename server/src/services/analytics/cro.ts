@@ -1,150 +1,67 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '../../utils/prisma';
 import { Logger } from '../../utils/logger';
+import { reportWindow } from './reportWindow';
+
+type Options = { throwOnError?: boolean };
+type ConversionGroup = { label: string; sessions: number; purchases: number };
+const percentage = (count: number, total: number) => total ? Math.round(count / total * 10000) / 100 : 0;
 
 export class CROAnalytics {
+    static async getConversionByDevice(accountId: string, startDate?: string, endDate?: string, options: Options = {}) {
+        const groups = await this.conversionGroups(accountId, 'device', startDate, endDate, options);
+        return groups.map(({ label, ...metrics }) => ({ deviceType: label, ...metrics }));
+    }
 
-    static async getConversionByDevice(accountId: string, startDate?: string, endDate?: string, options: { throwOnError?: boolean } = {}) {
+    static async getConversionBySource(accountId: string, startDate?: string, endDate?: string, options: Options = {}) {
+        const groups = await this.conversionGroups(accountId, 'source', startDate, endDate, options);
+        return groups.map(({ label, ...metrics }) => ({ source: label, ...metrics }));
+    }
+
+    private static async conversionGroups(accountId: string, dimension: 'device' | 'source', start?: string, end?: string, options: Options = {}) {
+        const label = dimension === 'device'
+            ? Prisma.sql`COALESCE(NULLIF(s."deviceType", ''), 'Unknown')`
+            : Prisma.sql`COALESCE(NULLIF(s."lastTouchSource", ''), 'Direct')`;
         try {
-            return await this.getConversionByDimension(accountId, 'deviceType', startDate, endDate);
+            // Aggregate separately so repeated purchases never multiply the session count,
+            // and a purchase remains visible even if its session moved out of range.
+            const groups = await prisma.$queryRaw<ConversionGroup[]>(Prisma.sql`
+                SELECT label, SUM(visits)::float8 AS sessions, SUM(sales)::float8 AS purchases
+                FROM (
+                    SELECT ${label} AS label, count(*) AS visits, 0 AS sales
+                    FROM "AnalyticsSession" s
+                    WHERE s."accountId" = ${accountId} ${reportWindow(Prisma.sql`s."lastActiveAt"`, start, end)}
+                    GROUP BY 1
+                    UNION ALL
+                    SELECT ${label}, 0, count(*)
+                    FROM "AnalyticsEvent" e JOIN "AnalyticsSession" s ON s.id = e."sessionId"
+                    WHERE s."accountId" = ${accountId} AND e.type = 'purchase'
+                        ${reportWindow(Prisma.sql`e."createdAt"`, start, end)}
+                    GROUP BY 1
+                ) counts
+                GROUP BY label ORDER BY sessions DESC, label
+            `);
+            return groups.map(row => ({ ...row, conversionRate: percentage(row.purchases, row.sessions) }));
         } catch (error) {
-            Logger.error('[CROAnalytics] Conversion by device error', { error });
+            Logger.error(`[CROAnalytics] Conversion by ${dimension} error`, { error });
             if (options.throwOnError) throw error;
             return [];
         }
     }
 
-    static async getConversionBySource(accountId: string, startDate?: string, endDate?: string, options: { throwOnError?: boolean } = {}) {
+    static async getBounceRate(accountId: string, startDate?: string, endDate?: string, options: Options = {}) {
         try {
-            const dateFilter: any = {};
-            if (startDate) dateFilter.gte = new Date(startDate);
-            if (endDate) dateFilter.lte = new Date(endDate);
-
-            const sessions = await prisma.analyticsSession.findMany({
-                where: {
-                    accountId,
-                    ...(Object.keys(dateFilter).length > 0 && { lastActiveAt: dateFilter })
-                },
-                select: { lastTouchSource: true, id: true }
-            });
-
-            const purchaseEvents = await prisma.analyticsEvent.findMany({
-                where: {
-                    session: { accountId },
-                    type: 'purchase',
-                    ...(Object.keys(dateFilter).length > 0 && { createdAt: dateFilter })
-                },
-                include: { session: { select: { lastTouchSource: true } } }
-            });
-
-            const sourceSessions = new Map<string, number>();
-            for (const s of sessions) {
-                const source = s.lastTouchSource || 'Direct';
-                sourceSessions.set(source, (sourceSessions.get(source) || 0) + 1);
-            }
-
-            const sourcePurchases = new Map<string, number>();
-            for (const event of purchaseEvents) {
-                const source = event.session?.lastTouchSource || 'Direct';
-                sourcePurchases.set(source, (sourcePurchases.get(source) || 0) + 1);
-            }
-
-            const allSources = new Set([...sourceSessions.keys(), ...sourcePurchases.keys()]);
-
-            return Array.from(allSources).map(source => {
-                const sessionCount = sourceSessions.get(source) || 0;
-                const purchaseCount = sourcePurchases.get(source) || 0;
-                return {
-                    source,
-                    sessions: sessionCount,
-                    purchases: purchaseCount,
-                    conversionRate: sessionCount > 0 ? Math.round((purchaseCount / sessionCount) * 10000) / 100 : 0
-                };
-            }).sort((a, b) => b.sessions - a.sessions);
-        } catch (error) {
-            Logger.error('[CROAnalytics] Conversion by source error', { error });
-            if (options.throwOnError) throw error;
-            return [];
-        }
-    }
-
-    static async getBounceRate(accountId: string, startDate?: string, endDate?: string, options: { throwOnError?: boolean } = {}) {
-        try {
-            const dateFilter: any = {};
-            if (startDate) dateFilter.gte = new Date(startDate);
-            if (endDate) dateFilter.lte = new Date(endDate);
-
-            const totalSessions = await prisma.analyticsSession.count({
-                where: { accountId, ...(Object.keys(dateFilter).length > 0 && { lastActiveAt: dateFilter }) }
-            });
-
-            if (totalSessions === 0) return { totalSessions: 0, bouncedSessions: 0, bounceRate: 0 };
-
-            const bouncedSessions = await prisma.analyticsSession.count({
-                where: {
-                    accountId,
-                    totalVisits: { lte: 1 },
-                    ...(Object.keys(dateFilter).length > 0 && { lastActiveAt: dateFilter })
-                }
-            });
-
-            return {
-                totalSessions,
-                bouncedSessions,
-                bounceRate: Math.round((bouncedSessions / totalSessions) * 10000) / 100
-            };
+            const [counts] = await prisma.$queryRaw<{ totalSessions: number; bouncedSessions: number }[]>(Prisma.sql`
+                SELECT count(*)::float8 AS "totalSessions",
+                       (count(*) FILTER (WHERE "totalVisits" <= 1))::float8 AS "bouncedSessions"
+                FROM "AnalyticsSession"
+                WHERE "accountId" = ${accountId} ${reportWindow(Prisma.sql`"lastActiveAt"`, startDate, endDate)}
+            `);
+            return { ...counts, bounceRate: percentage(counts.bouncedSessions, counts.totalSessions) };
         } catch (error) {
             Logger.error('[CROAnalytics] Bounce rate error', { error });
             if (options.throwOnError) throw error;
             return { totalSessions: 0, bouncedSessions: 0, bounceRate: 0 };
         }
-    }
-
-    private static async getConversionByDimension(accountId: string, dimension: 'deviceType' | 'browser', startDate?: string, endDate?: string) {
-        const dateFilter: any = {};
-        if (startDate) dateFilter.gte = new Date(startDate);
-        if (endDate) dateFilter.lte = new Date(endDate);
-
-        const sessions = await prisma.analyticsSession.findMany({
-            where: {
-                accountId,
-                ...(Object.keys(dateFilter).length > 0 && { lastActiveAt: dateFilter })
-            },
-            select: { id: true, [dimension]: true }
-        });
-
-        const purchaseEvents = await prisma.analyticsEvent.findMany({
-            where: {
-                session: { accountId },
-                type: 'purchase',
-                ...(Object.keys(dateFilter).length > 0 && { createdAt: dateFilter })
-            },
-            include: { session: { select: { id: true, deviceType: true, browser: true } } }
-        });
-
-        const dimensionSessions = new Map<string, number>();
-        for (const s of sessions) {
-            const val = (s as any)[dimension] || 'Unknown';
-            dimensionSessions.set(val, (dimensionSessions.get(val) || 0) + 1);
-        }
-
-        const dimensionPurchases = new Map<string, number>();
-        for (const event of purchaseEvents) {
-            const session = event.session as any;
-            const val = session?.[dimension] || 'Unknown';
-            dimensionPurchases.set(val, (dimensionPurchases.get(val) || 0) + 1);
-        }
-
-        const allValues = new Set([...dimensionSessions.keys(), ...dimensionPurchases.keys()]);
-
-        return Array.from(allValues).map(val => {
-            const sessionCount = dimensionSessions.get(val) || 0;
-            const purchaseCount = dimensionPurchases.get(val) || 0;
-            return {
-                [dimension]: val,
-                sessions: sessionCount,
-                purchases: purchaseCount,
-                conversionRate: sessionCount > 0 ? Math.round((purchaseCount / sessionCount) * 10000) / 100 : 0
-            };
-        }).sort((a, b) => b.sessions - a.sessions);
     }
 }

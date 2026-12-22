@@ -6,6 +6,7 @@
  * Data comes from Google Search Console + AI analysis.
  */
 
+import type { SearchAnalyticsResponse } from '@overseek/core';
 import { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { requireAuthFastify } from '../middleware/auth';
 import { Logger } from '../utils/logger';
@@ -88,7 +89,7 @@ const searchConsoleRoutes: FastifyPluginAsync = async (fastify) => {
             const { days, siteUrl } = parseDaysAndSiteUrl(request);
             const analytics = await SearchConsoleService.getSearchAnalytics(accountId, { days }, siteUrl);
 
-            return { queries: analytics, count: analytics.length };
+            return { queries: analytics, count: analytics.length } satisfies SearchAnalyticsResponse;
         } catch (error: any) {
             Logger.error('Failed to fetch search analytics', { error });
             return reply.code(500).send({ error: error.message });

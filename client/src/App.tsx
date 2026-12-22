@@ -10,28 +10,25 @@ import { ToastProvider } from './context/ToastContext';
 import { getRouteTitle, ROUTE_PATHS, ROUTE_PREFIXES, ROUTE_PATTERNS } from './utils/routeTitles';
 import { usePushNotifications } from './hooks/usePushNotifications';
 
-import { DashboardLayout } from './components/layout/DashboardLayout';
-import { AdminLayout } from './components/layout/AdminLayout';
 import { SuperAdminGuard } from './components/layout/SuperAdminGuard';
 import { ProtectedRoute } from './components/layout/ProtectedRoute';
 
 import { LoginPage } from './pages/LoginPage';
-import { RegisterPage } from './pages/RegisterPage';
-import { ForgotPasswordPage } from './pages/ForgotPasswordPage';
-import { ResetPasswordPage } from './pages/ResetPasswordPage';
-import { LandingPage } from './pages/LandingPage';
-import { PrivacyPolicyPage } from './pages/PrivacyPolicyPage';
-import { DataDeletionPage } from './pages/DataDeletionPage';
-import { TermsOfServicePage } from './pages/TermsOfServicePage';
-import { SetupWizard } from './pages/SetupWizard';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 
-// Lazy-loaded core pages (moved from static imports for bundle optimization)
+// Protected layouts load only after their route guards admit the user.
+const DashboardLayout = lazy(() => import('./components/layout/DashboardLayout').then(m => ({ default: m.DashboardLayout })));
+const AdminLayout = lazy(() => import('./components/layout/AdminLayout').then(m => ({ default: m.AdminLayout })));
+const RegisterPage = lazy(() => import('./pages/RegisterPage').then(m => ({ default: m.RegisterPage })));
+const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage').then(m => ({ default: m.ForgotPasswordPage })));
+const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage').then(m => ({ default: m.ResetPasswordPage })));
+const LandingPage = lazy(() => import('./pages/LandingPage').then(m => ({ default: m.LandingPage })));
+const PrivacyPolicyPage = lazy(() => import('./pages/PrivacyPolicyPage').then(m => ({ default: m.PrivacyPolicyPage })));
+const DataDeletionPage = lazy(() => import('./pages/DataDeletionPage').then(m => ({ default: m.DataDeletionPage })));
+const TermsOfServicePage = lazy(() => import('./pages/TermsOfServicePage').then(m => ({ default: m.TermsOfServicePage })));
+const SetupWizard = lazy(() => import('./pages/SetupWizard').then(m => ({ default: m.SetupWizard })));
 const DashboardPage = lazy(() => import('./pages/DashboardPage').then(m => ({ default: m.DashboardPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then(m => ({ default: m.SettingsPage })));
-
-// ... (inside App function)
-
 
 // Lazy-loaded pages (code splitting for bundle optimization)
 const OrdersPage = lazy(() => import('./pages/OrdersPage').then(m => ({ default: m.OrdersPage })));

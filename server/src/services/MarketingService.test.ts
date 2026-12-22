@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MarketingService } from './MarketingService';
 import { EmailDeferredError } from './emailSendLifecycle';
+import { getDefaultEmailAccount } from '../utils/getDefaultEmailAccount';
 import { campaignSubjectVariant } from '../utils/marketingExperiment';
 
 // Define mocks using vi.hoisted to allow access inside vi.mock factory
 const mocks = vi.hoisted(() => ({
+    queue: { add: vi.fn(), getJob: vi.fn() },
     prisma: {
         marketingCampaign: {
             findFirst: vi.fn(),
@@ -75,6 +77,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../utils/prisma', () => ({
     prisma: mocks.prisma,
 }));
+vi.mock('./queue/QueueFactory', () => ({
+    QUEUES: { CAMPAIGNS: 'campaign-send' }, QueueFactory: { getQueue: () => mocks.queue }
+}));
 
 vi.mock('../utils/logger', () => ({
     Logger: mocks.logger,
@@ -121,6 +126,67 @@ describe('MarketingService Optimization', () => {
         mocks.prisma.account.findFirst.mockResolvedValue({ wooUrl: 'https://shop.test', domain: null, currency: 'GBP' });
         mocks.prisma.wooProduct.findMany.mockResolvedValue([]);
         mocks.emailService.sendEmail.mockReset().mockResolvedValue({ messageId: 'message' });
+    });
+
+    it('keeps the previous schedule intact when queue admission fails', async () => {
+        const original = { id: 'campaign', accountId: 'account', status: 'SCHEDULED', dispatchJobId: 'original',
+            subject: 'Hello', content: 'Body', scheduledAt: new Date(Date.now() + 60_000), scheduleTimezone: 'UTC' };
+        mocks.prisma.marketingCampaign.findFirst.mockResolvedValue(original);
+        mocks.prisma.marketingCampaign.updateMany.mockResolvedValue({ count: 1 });
+        mocks.queue.add.mockRejectedValueOnce(new Error('offline'));
+        await expect(marketingService.scheduleCampaign('campaign', 'account', new Date(Date.now() + 120_000))).rejects.toThrow('offline');
+        const jobId = mocks.queue.add.mock.calls[0][2].jobId;
+        expect(jobId).not.toContain(':');
+        expect(mocks.queue.getJob).not.toHaveBeenCalled();
+        expect(mocks.prisma.marketingCampaign.updateMany).toHaveBeenLastCalledWith({
+            where: { id: 'campaign', accountId: 'account', status: 'SCHEDULED', dispatchJobId: jobId },
+            data: { status: 'SCHEDULED', scheduledAt: original.scheduledAt, scheduleTimezone: 'UTC', dispatchJobId: 'original' }
+        });
+    });
+
+    it('only fails the current send after sender lookup exhausts retries', async () => {
+        mocks.prisma.marketingCampaign.updateMany.mockResolvedValue({ count: 1 });
+        mocks.prisma.marketingCampaign.findFirst.mockResolvedValue({ status: 'SENDING', subject: 'Subject', content: 'Body' });
+        vi.mocked(getDefaultEmailAccount).mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+        await expect(marketingService.runCampaignJob('campaign', 'account', 'current', false)).rejects.toThrow('sending-capable');
+        expect(mocks.prisma.marketingCampaign.updateMany).toHaveBeenCalledTimes(1);
+        await expect(marketingService.runCampaignJob('campaign', 'account', 'current', true)).rejects.toThrow('sending-capable');
+        expect(mocks.prisma.marketingCampaign.updateMany).toHaveBeenLastCalledWith({
+            where: { id: 'campaign', accountId: 'account', status: 'SENDING', dispatchJobId: 'current' },
+            data: { status: 'FAILED', scheduledAt: null }
+        });
+        mocks.prisma.marketingCampaign.updateMany.mockResolvedValueOnce({ count: 0 });
+        await marketingService.runCampaignJob('campaign', 'account', 'superseded', true);
+        expect(mocks.prisma.marketingCampaign.findFirst).toHaveBeenCalledTimes(2);
+        expect(mocks.emailService.sendEmail).not.toHaveBeenCalled();
+    });
+
+    it('reconciles an orphan schedule without automatically sending overdue mail', async () => {
+        const row = { id: 'campaign', accountId: 'account', status: 'SCHEDULED', dispatchJobId: null, updatedAt: new Date(0) };
+        mocks.prisma.marketingCampaign.findMany.mockResolvedValueOnce([{ ...row, sentCount: 0 }]);
+        mocks.prisma.marketingCampaign.updateMany.mockResolvedValue({ count: 1 });
+        mocks.queue.getJob.mockResolvedValueOnce(undefined);
+        await marketingService.reconcileCampaignJobs();
+        expect(mocks.prisma.marketingCampaign.updateMany).toHaveBeenCalledWith({
+            where: row, data: { status: 'FAILED', scheduledAt: null }
+        });
+        expect(mocks.queue.add).not.toHaveBeenCalled();
+    });
+
+    it('reports unverifiable legacy sends and mismatched queued jobs without modifying them', async () => {
+        const base = { accountId: 'account', dispatchJobId: null, updatedAt: new Date(0), sentCount: 0 };
+        mocks.prisma.marketingCampaign.findMany.mockResolvedValueOnce([
+            { ...base, id: 'sending', status: 'SENDING' },
+            { ...base, id: 'deferred', status: 'DEFERRED' },
+            { ...base, id: 'scheduled', status: 'SCHEDULED' },
+        ]);
+        mocks.queue.getJob.mockResolvedValueOnce({
+            data: { accountId: 'other', campaignId: 'scheduled' }, getState: async () => 'completed'
+        });
+        expect(await marketingService.reconcileCampaignJobs()).toMatchObject({ needsReview: 3, changed: 0 });
+        expect(mocks.queue.getJob).toHaveBeenCalledTimes(1);
+        expect(mocks.queue.add).not.toHaveBeenCalled();
+        expect(mocks.prisma.marketingCampaign.updateMany).not.toHaveBeenCalled();
     });
 
     it('sends pinned A/B subjects and records their assignment with the logical email', async () => {

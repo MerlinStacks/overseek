@@ -6,6 +6,7 @@
  */
 
 import { MarketingCampaign } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
 import { Logger } from '../utils/logger';
 import { prisma } from '../utils/prisma';
 import { SegmentService } from './SegmentService';
@@ -256,10 +257,100 @@ export class MarketingService {
         return { success: true };
     }
 
-    async sendCampaign(campaignId: string, accountId: string) {
+    async runCampaignJob(campaignId: string, accountId: string, jobId: string, lastAttempt: boolean) {
+        // Pre-migration jobs have no stored occurrence. Never let one take over
+        // a newly queued send or a draft that has since been unscheduled.
+        const legacySchedule = jobId === `campaign-scheduled:${campaignId}`;
+        const prefix = `campaign-send:${campaignId}:`;
+        const legacyImmediate = jobId.startsWith(prefix) && /^\d+$/.test(jobId.slice(prefix.length));
+        // A legacy job has no occurrence fence. Only adopt an unstarted send
+        // of the correct kind; partial/deferred deliveries require review.
+        const unstarted = { dispatchJobId: null, sentCount: 0, sentAt: null };
+        const claim = await prisma.marketingCampaign.updateMany({
+            where: {
+                id: campaignId, accountId, status: { in: ['SCHEDULED', 'SENDING', 'DEFERRED'] },
+                OR: [
+                    { dispatchJobId: jobId },
+                    ...(legacySchedule ? [{ ...unstarted, status: 'SCHEDULED', scheduledAt: { lte: new Date() } }] : []),
+                    ...(legacyImmediate ? [{ ...unstarted, status: 'SENDING', scheduledAt: null }] : [])
+                ]
+            },
+            data: { status: 'SENDING', dispatchJobId: jobId }
+        });
+        if (!claim.count) {
+            if (legacySchedule || legacyImmediate) {
+                Logger.warn('Skipped unverified or superseded legacy campaign job; review delivery history', { accountId, campaignId, jobId });
+            }
+            return;
+        }
+        try {
+            return await this.sendCampaign(campaignId, accountId, { jobId, lastAttempt });
+        } catch (error) {
+            if (lastAttempt && !(error instanceof EmailDeferredError)) {
+                await prisma.marketingCampaign.updateMany({
+                    where: { id: campaignId, accountId, dispatchJobId: jobId, status: 'SENDING' },
+                    data: { status: 'FAILED', scheduledAt: null }
+                });
+                Logger.error('Campaign send attempts exhausted', { campaignId, accountId, jobId, error });
+            }
+            throw error;
+        }
+    }
+
+    /** Recover interrupted admissions and old schedules rejected by BullMQ.
+     * Never send an overdue broadcast automatically or guess an old immediate job ID. */
+    async reconcileCampaignJobs() {
+        const queue = QueueFactory.getQueue(QUEUES.CAMPAIGNS);
+        const before = new Date(Date.now() - 5 * 60_000);
+        const report = { checked: 0, changed: 0, needsReview: 0 };
+        let cursor: string | undefined;
+        while (true) {
+            const rows = await prisma.marketingCampaign.findMany({
+                where: {
+                    updatedAt: { lt: before }, ...(cursor && { id: { gt: cursor } }),
+                    status: { in: ['SCHEDULED', 'SENDING', 'DEFERRED'] }
+                },
+                select: { id: true, accountId: true, status: true, dispatchJobId: true, updatedAt: true, sentCount: true, scheduledAt: true },
+                take: 100, orderBy: { id: 'asc' }
+            });
+            for (const row of rows) {
+                report.checked++;
+                const context = { accountId: row.accountId, campaignId: row.id, status: row.status, scheduledAt: row.scheduledAt };
+                if (!row.dispatchJobId && row.status !== 'SCHEDULED') {
+                    report.needsReview++;
+                    Logger.warn('Legacy campaign has no verifiable dispatch ID; check delivery history before retry', context);
+                    continue;
+                }
+                const jobId = row.dispatchJobId ?? `campaign-scheduled:${row.id}`;
+                const job = await queue.getJob(jobId);
+                if (job && (job.data?.accountId !== row.accountId || job.data?.campaignId !== row.id)) {
+                    report.needsReview++;
+                    Logger.warn('Campaign job identity mismatch; review queue before retry', { ...context, jobId });
+                    continue;
+                }
+                const state = job ? await job.getState() : 'missing';
+                if (!['failed', 'completed', 'missing'].includes(state)) continue;
+                const { sentCount, ...where } = row;
+                const changed = await prisma.marketingCampaign.updateMany({
+                    where, data: { status: sentCount ? 'PARTIAL' : 'FAILED', scheduledAt: null }
+                });
+                if (changed.count) {
+                    report.changed++;
+                    report.needsReview++;
+                    Logger.warn('Campaign queue job missing or terminal; review before retry', { ...context, jobId, state, sentCount });
+                }
+            }
+            if (rows.length < 100) break;
+            cursor = rows[rows.length - 1].id;
+        }
+        return report;
+    }
+
+    async sendCampaign(campaignId: string, accountId: string, dispatch?: { jobId: string; lastAttempt: boolean }) {
         const campaign = await this.getCampaign(campaignId, accountId);
         if (!campaign) throw new Error('Campaign not found');
         if (campaign.status === 'SENT') return { success: true, count: campaign.sentCount };
+        const where = dispatch ? { id: campaignId, accountId, dispatchJobId: dispatch.jobId } : { id: campaignId };
         assertBroadcastReady(campaign);
         if (!campaign.subject?.trim() || !campaign.content?.trim()) {
             throw new Error('Campaign must have subject and content before sending');
@@ -302,7 +393,7 @@ export class MarketingService {
         });
 
         await prisma.marketingCampaign.update({
-            where: { id: campaignId },
+            where,
             data: { status: 'SENDING', sentAt: campaign.sentAt || new Date(), recipientsCount: totalRecipients, scheduledAt: null }
         });
 
@@ -445,7 +536,7 @@ export class MarketingService {
         } catch (err) {
             if (err instanceof EmailDeferredError) {
                 await prisma.marketingCampaign.update({
-                    where: { id: campaignId },
+                    where,
                     data: { status: 'DEFERRED', sentCount, scheduledAt: err.retryAt }
                 });
                 throw err;
@@ -454,30 +545,58 @@ export class MarketingService {
             // Let the durable job retry audience/persistence failures. Stable send
             // keys prevent re-delivering recipients completed before the failure.
             await prisma.marketingCampaign.update({
-                where: { id: campaignId }, data: { status: sentCount > 0 ? 'PARTIAL' : 'FAILED', sentCount }
+                where, data: { status: dispatch && !dispatch.lastAttempt ? 'SENDING' : sentCount > 0 ? 'PARTIAL' : 'FAILED', sentCount }
             });
             throw err;
         }
 
         const finalStatus = sentCount > 0 ? (failedCount > 0 ? 'PARTIAL' : 'SENT') : 'FAILED';
         await prisma.marketingCampaign.update({
-            where: { id: campaignId },
+            where,
             data: { status: finalStatus, sentCount }
         });
 
         return { success: sentCount > 0, count: sentCount, processedCount, failedCount, skippedCount };
     }
 
-    private getScheduledCampaignJobId(campaignId: string) {
-        return `campaign-scheduled:${campaignId}`;
+    private async removeScheduledCampaignJob(campaign: MarketingCampaign) {
+        if (campaign.status !== 'SCHEDULED') return;
+        try {
+            const queue = QueueFactory.getQueue(QUEUES.CAMPAIGNS);
+            const scheduledJob = await queue.getJob(campaign.dispatchJobId ?? `campaign-scheduled:${campaign.id}`);
+            await scheduledJob?.remove();
+        } catch (error) {
+            // The database claim already fences superseded jobs, including active ones.
+            Logger.warn('Could not remove superseded campaign job', { campaignId: campaign.id, error });
+        }
     }
 
-    private async removeScheduledCampaignJob(campaignId: string) {
-        const queue = QueueFactory.getQueue(QUEUES.CAMPAIGNS);
-        const scheduledJob = await queue.getJob(this.getScheduledCampaignJobId(campaignId));
-        if (scheduledJob) {
-            await scheduledJob.remove();
+    private async admitCampaign(campaign: MarketingCampaign, scheduledAt: Date | null, scheduleTimezone: string | null) {
+        const { id: campaignId, accountId } = campaign;
+        const status = scheduledAt ? 'SCHEDULED' : 'SENDING';
+        const jobId = `campaign-${scheduledAt ? 'scheduled' : 'send'}-${randomUUID()}`;
+        if (!['DRAFT', 'FAILED', 'SCHEDULED'].includes(campaign.status)) return null;
+        const changed = await prisma.marketingCampaign.updateMany({
+            where: { id: campaignId, accountId, status: campaign.status, updatedAt: campaign.updatedAt, dispatchJobId: campaign.dispatchJobId },
+            data: { status, scheduledAt, scheduleTimezone, dispatchJobId: jobId }
+        });
+        if (!changed.count) return null;
+        try {
+            await QueueFactory.getQueue(QUEUES.CAMPAIGNS).add(QUEUES.CAMPAIGNS, { accountId, campaignId }, {
+                jobId, delay: scheduledAt ? Math.max(0, scheduledAt.getTime() - Date.now()) : 0,
+                removeOnComplete: 100, removeOnFail: 500, attempts: 3,
+                backoff: { type: 'exponential', delay: 5000 }
+            });
+        } catch (error) {
+            await prisma.marketingCampaign.updateMany({
+                where: { id: campaignId, accountId, status, dispatchJobId: jobId },
+                data: { status: campaign.status, scheduledAt: campaign.scheduledAt,
+                    scheduleTimezone: campaign.scheduleTimezone, dispatchJobId: campaign.dispatchJobId }
+            });
+            throw error;
         }
+        await this.removeScheduledCampaignJob(campaign);
+        return jobId;
     }
 
     async scheduleCampaign(campaignId: string, accountId: string, scheduledAt: Date, scheduleTimezone = 'UTC') {
@@ -500,35 +619,8 @@ export class MarketingService {
             throw new Error('Scheduled time must be in the future');
         }
 
-        await this.removeScheduledCampaignJob(campaignId);
-
-        const changed = await prisma.marketingCampaign.updateMany({
-            where: {
-                id: campaignId,
-                accountId,
-                status: { in: ['DRAFT', 'FAILED', 'SCHEDULED'] }
-            },
-            data: {
-                status: 'SCHEDULED',
-                scheduledAt,
-                scheduleTimezone,
-            }
-        });
-        if (!changed.count) throw Object.assign(new Error('Campaign is no longer schedulable'), { statusCode: 409 });
-
-        const queue = QueueFactory.getQueue(QUEUES.CAMPAIGNS);
-        await queue.add(
-            QUEUES.CAMPAIGNS,
-            { accountId, campaignId },
-            {
-                jobId: this.getScheduledCampaignJobId(campaignId),
-                delay: delayMs,
-                removeOnComplete: 100,
-                removeOnFail: 500,
-                attempts: 3,
-                backoff: { type: 'exponential', delay: 5000 }
-            }
-        );
+        const jobId = await this.admitCampaign(campaign, scheduledAt, scheduleTimezone);
+        if (!jobId) throw Object.assign(new Error('Campaign is no longer schedulable'), { statusCode: 409 });
 
         return { scheduled: true, scheduledAt, scheduleTimezone };
     }
@@ -543,12 +635,11 @@ export class MarketingService {
             return { unscheduled: false, reason: 'not_scheduled' as const };
         }
 
-        await this.removeScheduledCampaignJob(campaignId);
-
         const changed = await prisma.marketingCampaign.updateMany({
-            where: { id: campaignId, accountId, status: 'SCHEDULED' },
-            data: { status: 'DRAFT', scheduledAt: null, scheduleTimezone: null }
+            where: { id: campaignId, accountId, status: 'SCHEDULED', dispatchJobId: campaign.dispatchJobId },
+            data: { status: 'DRAFT', scheduledAt: null, scheduleTimezone: null, dispatchJobId: null }
         });
+        if (changed.count) await this.removeScheduledCampaignJob(campaign);
 
         return changed.count ? { unscheduled: true } : { unscheduled: false, reason: 'not_scheduled' as const };
     }
@@ -568,41 +659,9 @@ export class MarketingService {
             return { queued: false, reason: 'already_sent' as const };
         }
 
-        const lock = await prisma.marketingCampaign.updateMany({
-            where: {
-                id: campaignId,
-                accountId,
-                status: { in: ['DRAFT', 'FAILED', 'SCHEDULED'] }
-            },
-            data: { status: 'SENDING', scheduledAt: null }
-        });
-
-        if (lock.count === 0) {
+        const jobId = await this.admitCampaign(campaign, null, null);
+        if (!jobId) {
             return { queued: false, reason: 'invalid_status' as const };
-        }
-
-        const queue = QueueFactory.getQueue(QUEUES.CAMPAIGNS);
-        const jobId = `campaign-send:${campaignId}:${Date.now()}`;
-
-        try {
-            await this.removeScheduledCampaignJob(campaignId);
-            await queue.add(
-                QUEUES.CAMPAIGNS,
-                { accountId, campaignId },
-                {
-                    jobId,
-                    removeOnComplete: 100,
-                    removeOnFail: 500,
-                    attempts: 3,
-                    backoff: { type: 'exponential', delay: 5000 }
-                }
-            );
-        } catch (error) {
-            await prisma.marketingCampaign.updateMany({
-                where: { id: campaignId, accountId, status: 'SENDING' },
-                data: { status: campaign.status === 'FAILED' ? 'FAILED' : 'DRAFT' }
-            });
-            throw error;
         }
 
         return { queued: true, jobId };

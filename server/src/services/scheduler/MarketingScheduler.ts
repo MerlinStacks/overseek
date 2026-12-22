@@ -13,6 +13,9 @@ import { Logger } from '../../utils/logger';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../utils/prisma';
 import { automationEngine } from '../AutomationEngine';
+import { lifecycleCustomers } from './lifecycleCustomers';
+
+const DAY_MS = 86_400_000;
 
 export class MarketingScheduler {
     private static queue = QueueFactory.createQueue('scheduler');
@@ -25,6 +28,9 @@ export class MarketingScheduler {
      * Register all marketing-related repeatable jobs
      */
     static async register() {
+        await this.queue.add('reconcile-campaign-jobs', {}, {
+            repeat: { pattern: '*/15 * * * *' }, jobId: 'reconcile-campaign-jobs-15m'
+        });
         // Remove the former hourly repeat rather than running two dispatchers.
         for (const job of await this.queue.getRepeatableJobs()) {
             if (job.name === 'refresh-ad-audiences') await this.queue.removeRepeatableByKey(job.key);
@@ -221,7 +227,19 @@ export class MarketingScheduler {
         );
     }
 
+    private static lifecycleRunning = false;
+
     static async checkLifecycleAutomations() {
+        if (this.lifecycleRunning) return;
+        this.lifecycleRunning = true;
+        try {
+            await this.scanLifecycleAutomations();
+        } finally {
+            this.lifecycleRunning = false;
+        }
+    }
+
+    private static async scanLifecycleAutomations() {
         const automations = await prisma.marketingAutomation.findMany({
             where: {
                 isActive: true,
@@ -237,76 +255,28 @@ export class MarketingScheduler {
 
         if (automations.length === 0) return;
 
-        const automationsByAccount = new Map<string, typeof automations>();
+        const now = Date.now();
+        const automationsByAccount = new Map<string, { id: string; cutoff: Date }[]>();
         for (const automation of automations) {
+            const config = automation.triggerConfig as Record<string, unknown> | null;
+            const days = Number(config?.daysWithoutPurchase || 90);
+            const cutoff = new Date(now - days * DAY_MS);
+            if (days <= 0 || !Number.isFinite(cutoff.getTime())) {
+                Logger.warn('Skipping invalid no-purchase interval', { automationId: automation.id });
+                continue;
+            }
             const existing = automationsByAccount.get(automation.accountId) || [];
-            existing.push(automation);
+            existing.push({ id: automation.id, cutoff });
             automationsByAccount.set(automation.accountId, existing);
         }
 
         for (const [accountId, accountAutomations] of automationsByAccount) {
-            const purchaseOrders = await prisma.wooOrder.findMany({
-                where: {
-                    accountId,
-                    status: { in: ['processing', 'on-hold', 'completed'] }
-                },
-                select: {
-                    wooCustomerId: true,
-                    billingEmail: true,
-                    dateCreated: true
-                }
-            });
-
-            const latestByWooId = new Map<number, Date>();
-            const latestByEmail = new Map<string, Date>();
-
-            for (const order of purchaseOrders) {
-                if (order.wooCustomerId) {
-                    const existing = latestByWooId.get(order.wooCustomerId);
-                    if (!existing || order.dateCreated > existing) {
-                        latestByWooId.set(order.wooCustomerId, order.dateCreated);
-                    }
-                }
-
-                if (order.billingEmail) {
-                    const email = order.billingEmail.toLowerCase();
-                    const existing = latestByEmail.get(email);
-                    if (!existing || order.dateCreated > existing) {
-                        latestByEmail.set(email, order.dateCreated);
-                    }
-                }
-            }
-
-            const customers = await prisma.wooCustomer.findMany({
-                where: {
-                    accountId,
-                    email: { not: '' },
-                    ordersCount: { gt: 0 }
-                },
-                select: {
-                    wooId: true,
-                    email: true,
-                    firstName: true,
-                    lastName: true,
-                    ordersCount: true,
-                    totalSpent: true
-                }
-            });
-
-            for (const automation of accountAutomations) {
-                const config = (automation.triggerConfig as Record<string, unknown> | null) || {};
-                const daysWithoutPurchase = Number(config.daysWithoutPurchase || 90);
-                const cutoff = new Date(Date.now() - daysWithoutPurchase * 24 * 60 * 60 * 1000);
-
-                for (const customer of customers) {
-                    const latestPurchase =
-                        latestByWooId.get(customer.wooId)
-                        || latestByEmail.get(customer.email.toLowerCase())
-                        || null;
-
-                    if (!latestPurchase || latestPurchase >= cutoff) {
-                        continue;
-                    }
+            const widestCutoff = accountAutomations.reduce((latest, a) =>
+                a.cutoff > latest ? a.cutoff : latest, accountAutomations[0].cutoff);
+            for await (const customer of lifecycleCustomers(accountId, widestCutoff)) {
+                const latestPurchase = customer.lastPurchaseAt;
+                for (const automation of accountAutomations) {
+                    if (latestPurchase >= automation.cutoff) continue;
 
                     await automationEngine.processTrigger(accountId, 'NO_PURCHASE_IN_X_DAYS', {
                         automationId: automation.id,
@@ -320,7 +290,7 @@ export class MarketingScheduler {
                             totalSpent: Number(customer.totalSpent)
                         },
                         lastPurchaseAt: latestPurchase.toISOString(),
-                        daysSinceLastPurchase: Math.floor((Date.now() - latestPurchase.getTime()) / (24 * 60 * 60 * 1000))
+                        daysSinceLastPurchase: Math.floor((now - latestPurchase.getTime()) / DAY_MS)
                     });
                 }
             }

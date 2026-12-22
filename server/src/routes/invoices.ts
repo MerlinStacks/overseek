@@ -197,7 +197,7 @@ const invoicesRoutes: FastifyPluginAsync = async (fastify) => {
                 if (!['jpeg', 'png', 'gif', 'webp', 'svg'].includes(metadata.format || '')) {
                     return reply.code(400).send({ error: 'Invalid image file. Allowed: PNG, JPG, GIF, SVG, WebP' });
                 }
-                normalizedBuffer = await image.rotate().png().toBuffer();
+                normalizedBuffer = await image.rotate().toColorspace('srgb').ensureAlpha().png({ palette: false, compressionLevel: 6 }).toBuffer();
             } catch {
                 return reply.code(400).send({ error: 'Could not process image file. Please upload a valid PNG, JPG, GIF, SVG, or WebP.' });
             }

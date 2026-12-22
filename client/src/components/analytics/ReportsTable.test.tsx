@@ -42,6 +42,11 @@ async function exportedCsv() {
     return result;
 }
 
+it('shows the full channel count even with a bounded referrer sample', () => {
+    render(<ReportsTable data={[{ channel: 'Google', domains: ['example.test'], domainCount: 100000 }]} loading={false} activeView="channels" dateRange="7d" />);
+    expect(screen.getByText('+99999')).toHaveAttribute('title', 'Example referrers: example.test');
+});
+
 describe('Pages CSV export', () => {
     it('downloads full values with CSV escaping, report columns and current sort order', async () => {
         render(<ReportsTable data={rows} loading={false} activeView="pages" dateRange="7d" />);

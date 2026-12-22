@@ -1,4 +1,5 @@
 import { AnalyticsService } from '../AnalyticsService';
+import { ProfitabilityCurrencyError } from '../ProfitabilityReportService';
 import { prisma } from '../../utils/prisma';
 import { Logger } from '../../utils/logger';
 import { REVENUE_STATUSES } from '../../constants/orderStatus';
@@ -50,18 +51,17 @@ export class AnalyticsTools {
             else { startDate.setDate(1); startDate.setHours(0, 0, 0, 0); }
 
             const report = await AnalyticsService.getProfitabilityReport(accountId, startDate, now);
-            const currencies = await prisma.wooOrder.groupBy({ by: ['currency'], where: { accountId, dateCreated: { gte: startDate, lte: now } } });
-            if (currencies.length > 1) throw new Error('Profitability currency is mixed');
             return {
-                currency: currencies[0]?.currency ?? null,
+                currency: report.currency,
                 summary: report.summary,
-                top_items_by_margin: report.breakdown.slice(0, 5).map((i: any) => ({
+                top_items_by_margin: [...report.breakdown].sort((a, b) => b.margin - a.margin).slice(0, 5).map(i => ({
                     name: i.name,
                     margin: typeof i.margin === 'number' && Number.isFinite(i.margin) ? `${i.margin.toFixed(1)}%` : 'Unavailable',
                     profit: typeof i.profit === 'number' && Number.isFinite(i.profit) ? i.profit.toFixed(2) : 'Unavailable'
                 }))
             };
         } catch (error) {
+            if (error instanceof ProfitabilityCurrencyError) return error.message;
             Logger.error('Tool Error (getProfitability)', { error });
             return "Failed to calculate profitability.";
         }

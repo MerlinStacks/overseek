@@ -35,7 +35,8 @@
   "scripts": {
     "dev": "concurrently \"npm run dev -w server\" \"npm run dev -w client\"",
     "lint": "npm run lint -w server && npm run lint -w client",
-    "db:migrate": "cd server && npx prisma migrate deploy --config ./prisma/prisma.config.ts",
+    "db:migrate": "cd server && node scripts/startup_migrations.js",
+    "db:preflight": "cd server && node scripts/migration-repair/preflight.js",
     "db:generate": "cd server && npx prisma generate --config ./prisma/prisma.config.ts",
     "build:packages": "npm run build -w packages/overseek-core",
     "check:plugin-runtime": "npm run check:plugin-runtime -w server",

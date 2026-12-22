@@ -14,6 +14,24 @@ jobs:
   check:
     name: Typecheck, Lint & Unit Tests
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: fresh_install_test_ci
+        ports:
+          - 15437:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d fresh_install_test_ci"
+          --health-interval=5s --health-timeout=5s --health-retries=12
+      redis:
+        image: redis:8
+        ports:
+          - 16387:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s --health-timeout=5s --health-retries=12
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -43,7 +61,20 @@ jobs:
           npm run lint -w server
           npm run lint -w client
 
-      - name: Run server & client unit tests
-        run: |
-          npm run test -w server
-          npm run test:run -w client
+      # The native install test creates the schema used by campaign admission.
+      # Keep the disposable URL out of DATABASE_URL and the client environment.
+      - name: Verify fresh install, restart and migration safeguards
+        env:
+          FRESH_INSTALL_TEST_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:15437/fresh_install_test_ci
+        run: node --test server/scripts/tests/*.test.js
+
+      - name: Run server tests with PostgreSQL and BullMQ
+        env:
+          TEST_CAMPAIGN_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:15437/fresh_install_test_ci
+          TEST_ATTRIBUTION_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:15437/fresh_install_test_ci
+          TEST_REPORT_DATABASE_URL: postgresql://postgres:ci-only@127.0.0.1:15437/fresh_install_test_ci
+          TEST_BULLMQ_PORT: '16387'
+        run: npm run test -w server
+
+      - name: Run client tests
+        run: npm run test:run -w client

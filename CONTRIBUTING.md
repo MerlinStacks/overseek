@@ -66,10 +66,16 @@ git clone https://github.com/MerlinStacks/overseek.git
 cd overseek
 npm install
 cp stack.env.example stack.env
-# Edit stack.env with your local database/Redis/ES connection details
-cd server && npx prisma migrate dev && cd ..
+# Create the database and set DATABASE_URL, JWT_SECRET and service settings in server/.env.
+npm run build:packages
+npm run db:generate
+npm run db:migrate
 npm run dev
 ```
+
+Use the [startup migration wrapper](docs/migration-history-repair.md#fresh-databases)
+for a new database. `prisma migrate dev` also replays the incomplete historical
+chain in a shadow database and is not a supported bootstrap path.
 
 > **Docker users:** If running the full stack with Docker Compose, create the proxy network first: `docker network create proxy-net`
 

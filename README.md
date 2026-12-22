@@ -82,9 +82,23 @@ Prerequisites: Node.js 22+, PostgreSQL 17-compatible pgvector, Elasticsearch 9.x
 ```bash
 npm install
 cp stack.env.example stack.env
-cd server && npx prisma migrate dev --config ./prisma/prisma.config.ts && cd ..
+# Set DATABASE_URL and JWT_SECRET in server/.env or export them in your shell.
+npm run build:packages
+npm run db:generate
+npm run db:migrate
 npm run dev
 ```
+
+Create the PostgreSQL database first. Use `npm run db:migrate` for both a new
+database and upgrades. It installs the [fresh database baseline](docs/migration-history-repair.md#fresh-databases)
+before running Prisma on an empty `public` schema. Direct Prisma migration
+commands cannot replay the incomplete early history from scratch.
+
+**Existing installations:** Before upgrading, run `npm run db:preflight` from
+the **candidate checkout** against a restored backup of the existing database.
+This read-only check reports pending migrations and campaigns needing review.
+See the [upgrade and rollback notes](docs/engineering-audit-2026-12-17.md#existing-installations)
+before restarting workers.
 
 Frontend: `http://localhost:5173`
 

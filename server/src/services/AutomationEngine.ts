@@ -5,7 +5,7 @@
  * Delegates node execution and flow navigation to specialized modules.
  */
 
-import { MarketingAutomation } from '@prisma/client';
+import { MarketingAutomation, Prisma } from '@prisma/client';
 import { Logger } from '../utils/logger';
 import { prisma } from '../utils/prisma';
 import { FlowDefinition } from './automation/types';
@@ -164,7 +164,7 @@ export class AutomationEngine {
     /**
      * Process a single enrollment - advances through flow nodes.
      */
-    async processEnrollment(enrollmentId: string) {
+    async processEnrollment(enrollmentId: string, scheduledFor?: string): Promise<Date | void> {
         const lockKey = `automation:enrollment-lock:${enrollmentId}`;
         const lockToken = crypto.randomUUID();
         const configuredLockTtlMs = parseInt(process.env.AUTOMATION_ENROLLMENT_LOCK_TTL_MS || '900000', 10);
@@ -173,7 +173,8 @@ export class AutomationEngine {
 
         if (!acquired) {
             Logger.debug('[AutomationEngine] Enrollment is already being processed', { enrollmentId });
-            return;
+            // Completing this job would permanently reserve its stable ID.
+            return new Date(Date.now() + 30_000);
         }
 
         try {
@@ -183,6 +184,7 @@ export class AutomationEngine {
         });
 
         if (!enrollment || enrollment.status !== 'ACTIVE') return;
+        if (scheduledFor !== undefined && enrollment.nextRunAt?.toISOString() !== scheduledFor) return;
         if (!enrollment.automation.isActive || enrollment.automation.status !== 'ACTIVE') {
             await automationEnrollmentService.updateProgress(enrollmentId, {
                 status: 'CANCELLED',
@@ -204,7 +206,7 @@ export class AutomationEngine {
             });
             return;
         }
-        if (enrollment.nextRunAt && enrollment.nextRunAt > new Date()) return;
+        if (enrollment.nextRunAt && enrollment.nextRunAt > new Date()) return enrollment.nextRunAt;
 
         const flow = enrollment.automation.flowDefinition as unknown as FlowDefinition | null;
         if (!flow) return;
@@ -409,36 +411,45 @@ export class AutomationEngine {
         }
     }
 
-    /**
-     * Global ticker - processes due enrollments.
-     * Logs warning if backlog exceeds threshold.
-     */
+    private tickerRunning = false;
+    private recoveryCursor?: { id: string; nextRunAt: Date; horizon: Date };
+
+    /** Sweep a fixed time window so retained jobs cannot monopolize the first page. */
     async runTicker() {
-        const now = new Date();
-
-        // Check for backlog (overflow detection)
-        const backlogCount = await prisma.automationEnrollment.count({
-            where: { status: 'ACTIVE', nextRunAt: { lte: now }, automation: { isActive: true, status: 'ACTIVE' } }
-        });
-
-        if (backlogCount > 100) {
-            Logger.warn('[AutomationEngine] Enrollment backlog detected - processing may be falling behind', {
-                backlogCount,
-                threshold: 100
-            });
-        }
-
-        const due = await prisma.automationEnrollment.findMany({
-            where: { status: 'ACTIVE', nextRunAt: { lte: now }, automation: { isActive: true, status: 'ACTIVE' } },
-            select: { id: true, nextRunAt: true },
-            take: 100
-        });
-
-        for (const enr of due) {
-            await automationQueueService.enqueueEnrollment({
-                enrollmentId: enr.id,
-                runAt: enr.nextRunAt
-            });
+        if (this.tickerRunning) return;
+        this.tickerRunning = true;
+        try {
+            const limit = Math.min(100, await automationQueueService.recoveryCapacity());
+            if (!limit) {
+                Logger.warn('[AutomationEngine] Recovery deferred at queue depth limit');
+                return;
+            }
+            const cursor = this.recoveryCursor;
+            const horizon = cursor?.horizon ?? new Date();
+            const due = await prisma.$queryRaw<{ id: string; nextRunAt: Date }[]>(Prisma.sql`
+                SELECT e.id, e."nextRunAt"
+                FROM "AutomationEnrollment" e
+                JOIN "MarketingAutomation" a ON a.id = e."automationId" AND a."accountId" = e."accountId"
+                WHERE e.status = 'ACTIVE' AND a."isActive" AND a.status = 'ACTIVE'
+                  AND e."nextRunAt" <= ${horizon.toISOString()}::timestamp
+                  ${cursor ? Prisma.sql`AND (e."nextRunAt", e.id) >
+                      (${cursor.nextRunAt.toISOString()}::timestamp, ${cursor.id})` : Prisma.empty}
+                ORDER BY e."nextRunAt", e.id
+                LIMIT ${limit + 1}
+            `);
+            const more = due.length > limit;
+            if (more) {
+                due.pop();
+                Logger.warn('[AutomationEngine] More due enrollments remain', {
+                    pageSize: limit, oldestDueAt: due[0].nextRunAt
+                });
+            }
+            // Advance only after acknowledgement. A partially accepted pipeline
+            // can be submitted again with the same occurrence IDs.
+            await automationQueueService.recoverDue(due);
+            this.recoveryCursor = more ? { ...due[limit - 1], horizon } : undefined;
+        } finally {
+            this.tickerRunning = false;
         }
     }
 

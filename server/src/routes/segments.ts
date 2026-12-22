@@ -3,6 +3,7 @@
  */
 
 import { FastifyPluginAsync } from 'fastify';
+import { z } from 'zod';
 import { requireAuthFastify } from '../middleware/auth';
 import { segmentService } from '../services/SegmentService';
 import { Logger } from '../utils/logger';
@@ -89,6 +90,22 @@ const segmentsRoutes: FastifyPluginAsync = async (fastify) => {
         } catch (error) {
             Logger.error('Error', { error });
             return reply.code(500).send({ error: 'Failed to delete segment' });
+        }
+    });
+
+    const countRequest = z.object({ ids: z.array(z.string().trim().min(1).max(200)).min(1).max(100) }).strict();
+    fastify.post('/counts', async (request, reply) => {
+        const accountId = request.accountId;
+        if (!accountId) return reply.code(400).send({ error: 'Account required' });
+        const input = countRequest.safeParse(request.body);
+        if (!input.success) return reply.code(400).send({ error: 'Provide 1 to 100 segment IDs' });
+        try {
+            const counts = await segmentService.getSegmentCounts(accountId, [...new Set(input.data.ids)]);
+            reply.header('Cache-Control', 'no-store');
+            return { counts };
+        } catch (error) {
+            Logger.error('Failed to count customer segments', { accountId, error });
+            return reply.code(500).send({ error: 'Failed to count customer segments' });
         }
     });
 

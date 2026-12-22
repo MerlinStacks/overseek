@@ -4,6 +4,7 @@ import { prisma } from '../utils/prisma';
 import crypto from 'crypto';
 import { rollingFields, purchaseFields, validateCriteria } from './segments/criteria';
 import { behaviourPredicate } from './segments/behaviourPredicate';
+import { countPredicate } from './segments/countPredicate';
 
 interface SegmentRule {
     field: string;
@@ -260,6 +261,43 @@ export class SegmentService {
         const whereClause = await this.buildWhereClause(accountId, criteria);
 
         return prisma.wooCustomer.count({ where: whereClause });
+    }
+
+    async getSegmentCounts(accountId: string, segmentIds: string[]): Promise<Record<string, number>> {
+        if (!accountId || !segmentIds.length || segmentIds.length > 100) throw new Error('Invalid count scope');
+        const segments = await prisma.customerSegment.findMany({
+            where: { accountId, id: { in: segmentIds } },
+            select: { id: true, criteria: true }
+        });
+        const now = new Date();
+        const counts: Record<string, number> = {};
+        const batch: { id: string; predicate: Prisma.Sql }[] = [];
+        let complexity = 0;
+        const flush = async () => {
+            if (!batch.length) return;
+            const aggregates = batch.map(row => Prisma.sql`count(*) FILTER (WHERE ${row.predicate})::float8`);
+            const [result] = await prisma.$queryRaw<{ totals: number[] }[]>(Prisma.sql`
+                SELECT ARRAY[${Prisma.join(aggregates)}] AS totals
+                FROM "WooCustomer" c WHERE c."accountId" = ${accountId}
+            `);
+            batch.forEach(({ id }, index) => { counts[id] = result.totals[index]; });
+            batch.length = 0;
+            complexity = 0;
+        };
+        for (const segment of segments) {
+            // Invalid, deleted or foreign segments stay unavailable rather than appearing empty.
+            if (validateCriteria(segment.criteria)) continue;
+            const criteria = segment.criteria as unknown as SegmentCriteria;
+            // Bound correlated subqueries in a single plan while sharing one
+            // customer scan across up to 100 ordinary card counts.
+            const weight = criteria.rules.reduce((n, rule) => n +
+                (rollingFields.includes(rule.field) || purchaseFields.includes(rule.field) ? 4 : 1), 0);
+            if (complexity + weight > 120) await flush();
+            batch.push({ id: segment.id, predicate: countPredicate(criteria, now) });
+            complexity += weight;
+        }
+        await flush();
+        return counts;
     }
 
     async getMatchingSegmentIdsForCustomer(accountId: string, customerId: string): Promise<string[]> {

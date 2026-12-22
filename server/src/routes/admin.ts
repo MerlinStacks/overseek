@@ -325,21 +325,27 @@ const adminRoutes: FastifyPluginAsync = async (fastify) => {
 
     // Delete Account
     fastify.delete<{ Params: { accountId: string }; Body: { confirmAccountName: string } }>('/accounts/:accountId', async (request, reply) => {
+        const { accountId } = request.params;
+        const requestId = reply.getHeader('x-request-id') ?? request.id;
         try {
-            const { accountId } = request.params;
-            const { confirmAccountName } = request.body;
+            const confirmAccountName = request.body?.confirmAccountName;
 
-            if (!confirmAccountName) return reply.code(400).send({ error: 'confirmAccountName is required' });
+            if (typeof confirmAccountName !== 'string' || !confirmAccountName) return reply.code(400).send({ error: 'confirmAccountName is required' });
 
             const account = await prisma.account.findUnique({ where: { id: accountId }, select: { id: true, name: true } });
             if (!account) return reply.code(404).send({ error: 'Account not found' });
             if (account.name !== confirmAccountName) return reply.code(400).send({ error: 'Account name does not match. Deletion cancelled.' });
 
-            await prisma.account.delete({ where: { id: accountId } });
+            // Recheck the confirmed name at write time in case another admin renamed the account.
+            const { count } = await prisma.account.deleteMany({ where: { id: accountId, name: confirmAccountName } });
+            if (!count) return reply.code(409).send({ error: 'Account changed or was removed. Refresh the account list.' });
             return { success: true, message: `Account "${account.name}" has been deleted.` };
         } catch (e: any) {
-            Logger.error('Failed to delete account', { error: e });
-            return reply.code(500).send({ error: 'Failed to delete account', details: e?.message });
+            Logger.error('Failed to delete account', { accountId, requestId, code: e?.code, constraint: e?.meta?.constraint ?? e?.meta?.field_name, error: e });
+            if (e?.code === 'P2003') {
+                return reply.code(409).send({ error: 'Linked records prevent account deletion.', requestId });
+            }
+            return reply.code(500).send({ error: 'Failed to delete account', requestId });
         }
     });
 

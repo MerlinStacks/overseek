@@ -258,6 +258,11 @@ export class WooService {
                     // Why: previously always called this.api.get() regardless of method param.
                     // This caused silent bugs if any caller tried a PUT/POST via this path.
                     const response = await this.api[method](endpoint, params);
+                    // Missing headers must not look like a verified empty order collection.
+                    if (endpoint === 'orders' && method === 'get') {
+                        const count = (name: string) => /^\d+$/.test(response.headers[name]) ? Number(response.headers[name]) : NaN;
+                        return { data: response.data, total: count('x-wp-total'), totalPages: count('x-wp-totalpages') };
+                    }
                     return {
                         data: response.data,
                         total: parseInt(response.headers['x-wp-total'] || '0', 10),

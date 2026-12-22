@@ -9,6 +9,18 @@ vi.mock('../../context/AccountContext', () => ({ useAccount: () => ({ currentAcc
 
 describe('super admin delivery toggle', () => {
     afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
+    it('shows the request reference even when a gateway returns HTML on deletion', async () => {
+        vi.stubGlobal('alert', vi.fn());
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true, json: async () => [
+            { id: 'a', name: 'Store', features: [], _count: { users: 1 } },
+        ] }).mockResolvedValueOnce(new Response('<html>Timeout</html>', { status: 504, headers: { 'x-request-id': 'req-123' } })));
+        render(<MemoryRouter><AdminAccountsPage /></MemoryRouter>);
+        fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+        fireEvent.change(screen.getByPlaceholderText('Type account name to confirm'), { target: { value: 'Store' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+        await waitFor(() => expect(alert).toHaveBeenCalledWith(expect.stringMatching(/504.*\nRequest ID: req-123/)));
+        expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument();
+    });
     it('defaults on, persists explicit false, refreshes the active account and reports failures', async () => {
         const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => [
             { id: 'a', name: 'Default account', features: [], _count: { users: 1 } },

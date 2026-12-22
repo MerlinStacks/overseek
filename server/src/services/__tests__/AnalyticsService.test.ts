@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AnalyticsService } from '../AnalyticsService';
 import { prisma } from '../../utils/prisma';
+import { getOrderCOGS } from '../orderCogs';
 
 // Mock prisma
 vi.mock('../../utils/prisma', () => ({
@@ -52,6 +53,34 @@ describe('AnalyticsService.getProfitabilityReport', () => {
         (prisma.bOM.findMany as any).mockResolvedValue([]);
     });
 
+    it('checks currency on the included orders before looking up costs', async () => {
+        const report = () => AnalyticsService.getProfitabilityReport('tenant', new Date(0), new Date());
+        (prisma.wooOrder.findMany as any).mockResolvedValueOnce([{ currency: 'AUD' }, { currency: 'USD' }]);
+        await expect(report()).rejects.toThrow('single known order currency');
+        expect(prisma.wooProduct.findMany).not.toHaveBeenCalled();
+        expect(prisma.wooOrder.findMany).toHaveBeenCalledWith(expect.objectContaining({
+            where: expect.objectContaining({ accountId: 'tenant', status: { in: ['completed', 'processing'] } })
+        }));
+        (prisma.wooOrder.findMany as any).mockResolvedValueOnce([]);
+        expect(await report()).toMatchObject({ currency: null, summary: { revenue: 0 }, breakdown: [] });
+    });
+
+    it.each([
+        { parent: 1, cogs: '0', expected: 0 },
+        { parent: 1, cogs: null, expected: 12 },
+        { parent: 99, cogs: '99', expected: 12 }
+    ])('matches order details for variant $parent / $cogs', async ({ parent, cogs, expected }) => {
+        const rawData = { line_items: [{ product_id: 1, variation_id: 10, quantity: 2, total: '30' }],
+            meta_data: [{ key: '_stripe_fee', value: '1.50' }] };
+        (prisma.wooOrder.findMany as any).mockResolvedValue([{ currency: 'CAD', rawData }]);
+        (prisma.wooProduct.findMany as any).mockResolvedValue([{ id: 'p', wooId: 1, cogs: '5', miscCosts: [{ amount: 1 }] }]);
+        (prisma.productVariation.findMany as any).mockResolvedValue([{ wooId: 10, product: { wooId: parent }, cogs, miscCosts: [] }]);
+        const detail = await getOrderCOGS('tenant', rawData);
+        const report = await AnalyticsService.getProfitabilityReport('tenant', new Date(0), new Date());
+        expect(detail.totalCOGS).toBe(expected);
+        expect(report).toMatchObject({ currency: 'CAD', summary: { cost: expected, profit: detail.grossProfit, margin: detail.margin } });
+    });
+
     it('should calculate profit including payment fees', async () => {
         const accountId = 'acc_123';
         const startDate = new Date('2023-01-01');
@@ -63,6 +92,7 @@ describe('AnalyticsService.getProfitabilityReport', () => {
                 id: 'ord_1',
                 wooId: 101,
                 number: '1001',
+                currency: 'USD',
                 dateCreated: new Date('2023-01-10'),
                 rawData: {
                     total: '100.00',
@@ -78,6 +108,7 @@ describe('AnalyticsService.getProfitabilityReport', () => {
                 id: 'ord_2',
                 wooId: 102,
                 number: '1002',
+                currency: 'USD',
                 dateCreated: new Date('2023-01-11'),
                 rawData: {
                     total: '200.00',
@@ -123,6 +154,7 @@ describe('AnalyticsService.getProfitabilityReport', () => {
                 id: 'ord_1',
                 wooId: 101,
                 number: '1001',
+                currency: 'USD',
                 dateCreated: new Date('2023-01-10'),
                 rawData: {
                     total: '150.00',
@@ -148,7 +180,7 @@ describe('AnalyticsService.getProfitabilityReport', () => {
 
         // Variant has COGS of 75 - this should be used instead
         (prisma.productVariation.findMany as any).mockResolvedValue([
-            { wooId: 10, cogs: '75.00', miscCosts: [], sku: 'A-L' }
+            { wooId: 10, product: { wooId: 1 }, cogs: '75.00', miscCosts: [], sku: 'A-L' }
         ]);
 
         const result = await AnalyticsService.getProfitabilityReport(accountId, startDate, endDate);
@@ -173,6 +205,7 @@ describe('AnalyticsService.getProfitabilityReport', () => {
                 id: 'ord_1',
                 wooId: 101,
                 number: '1001',
+                currency: 'USD',
                 dateCreated: new Date('2023-01-10'),
                 rawData: {
                     total: '100.00',
@@ -222,6 +255,7 @@ describe('AnalyticsService.getProfitabilityReport', () => {
                 id: 'ord_1',
                 wooId: 101,
                 number: '1001',
+                currency: 'USD',
                 dateCreated: new Date('2023-01-10'),
                 rawData: {
                     line_items: [
@@ -252,5 +286,7 @@ describe('AnalyticsService.getProfitabilityReport', () => {
         expect(result.breakdown[0].cogsUnit).toBe(25.5);
         expect(result.summary.cost).toBe(51);
         expect(result.summary.profit).toBe(49);
+        const detail = await getOrderCOGS(accountId, { line_items: [{ product_id: 1, quantity: 2, total: '100.00' }] });
+        expect(detail.totalCOGS).toBe(result.summary.cost);
     });
 });

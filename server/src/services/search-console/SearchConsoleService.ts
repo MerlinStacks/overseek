@@ -8,6 +8,8 @@
  * only a few endpoints. No SDK dependency needed.
  */
 
+import type { QueryAnalytics } from '@overseek/core';
+export type { QueryAnalytics };
 import { prisma } from '../../utils/prisma';
 import { Logger } from '../../utils/logger';
 import { getCredentials } from '../ads/types';
@@ -26,15 +28,6 @@ async function safeJson<T>(response: Response, context: string): Promise<T> {
 /** Shape of a single row from the Search Analytics API */
 export interface SearchAnalyticsRow {
     keys: string[];
-    clicks: number;
-    impressions: number;
-    ctr: number;
-    position: number;
-}
-
-/** Processed query-level analytics */
-export interface QueryAnalytics {
-    query: string;
     clicks: number;
     impressions: number;
     ctr: number;

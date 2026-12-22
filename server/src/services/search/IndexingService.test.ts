@@ -1,15 +1,19 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const elastic = vi.hoisted(() => ({
-    bulk: vi.fn(), delete: vi.fn(), index: vi.fn()
+    bulk: vi.fn(), delete: vi.fn(), index: vi.fn(), deleteByQuery: vi.fn(),
+    available: vi.fn(), products: vi.fn(),
+    indices: { exists: vi.fn(), create: vi.fn(), putMapping: vi.fn(), putSettings: vi.fn(), delete: vi.fn() }
 }));
 
 vi.mock('../../utils/elastic', () => ({
     esClient: {
-        bulk: elastic.bulk, delete: elastic.delete, index: elastic.index
+        bulk: elastic.bulk, delete: elastic.delete, index: elastic.index,
+        indices: elastic.indices, deleteByQuery: elastic.deleteByQuery
     },
-    isElasticsearchAvailable: vi.fn().mockResolvedValue(true)
+    isElasticsearchAvailable: elastic.available
 }));
+vi.mock('../../utils/prisma', () => ({ prisma: { wooProduct: { findMany: elastic.products } } }));
 
 vi.mock('../../utils/logger', () => ({
     Logger: {
@@ -24,7 +28,33 @@ import { IndexingService } from './IndexingService';
 describe('IndexingService product document IDs', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        elastic.available.mockResolvedValue(true);
         elastic.bulk.mockResolvedValue({ errors: false, items: [] });
+    });
+
+    it('preserves existing indexes on mapping conflicts and reports incomplete initialization', async () => {
+        elastic.indices.exists.mockResolvedValue(true);
+        elastic.indices.putMapping.mockRejectedValueOnce({ meta: { body: { error: { type: 'illegal_argument_exception' } } } });
+        await expect(IndexingService.initializeIndices()).rejects.toThrow(/customers/);
+        expect(IndexingService.indicesReady).toBe(false);
+        expect(elastic.indices.delete).not.toHaveBeenCalled();
+        expect(elastic.indices.create).not.toHaveBeenCalled();
+        expect(elastic.indices.putMapping).toHaveBeenCalledTimes(5);
+        await IndexingService.initializeIndices();
+        expect(IndexingService.indicesReady).toBe(true);
+    });
+
+    it('does not retry every index when the cluster is offline', async () => {
+        elastic.available.mockResolvedValue(false);
+        await expect(IndexingService.initializeIndices()).rejects.toThrow(/unavailable/);
+        expect(elastic.indices.exists).not.toHaveBeenCalled();
+    });
+
+    it('does not purge existing search results when a rebuild loses Elasticsearch', async () => {
+        elastic.products.mockResolvedValueOnce([{ id: 'internal', wooId: 42 }]);
+        elastic.available.mockResolvedValue(false);
+        await expect(IndexingService.rebuildProductsForAccount('a')).rejects.toThrow(/unavailable/);
+        expect(elastic.deleteByQuery).not.toHaveBeenCalled();
     });
 
     it('uses wooId for Elasticsearch _id while preserving the internal id', async () => {

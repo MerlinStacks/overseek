@@ -20,6 +20,7 @@ import { isExcludedOrderStatus, normalizeOrderStatus } from '../constants/orderS
 import { campaignTrackingService } from '../services/CampaignTrackingService';
 import { emailListService } from '../services/EmailListService';
 import { updateCustomerTotals, withOrderTotalsTransaction } from '../services/sync/orderCustomerTotals';
+import { isOlderOrder, orderVersion } from '../services/sync/orderVersion';
 import { materializeContact } from '../services/ContactMaterialization';
 import { queueContactProjection } from '../services/ContactProjection';
 import { esClient } from '../utils/elastic';
@@ -136,11 +137,14 @@ export async function processWebhookPayload(
             const billingCountry = order.billing?.country || null;
             const wooCustomerId = order.customer_id > 0 ? order.customer_id : null;
 
-            previousStatus = await withOrderTotalsTransaction(accountId, async tx => {
+            const result = await withOrderTotalsTransaction(accountId, async tx => {
                 const existingOrder = await tx.wooOrder.findUnique({
                     where: { accountId_wooId: { accountId, wooId: Number(order.id) } },
-                    select: { wooId: true, status: true, wooCustomerId: true, billingEmail: true }
+                    select: { wooId: true, status: true, wooCustomerId: true, billingEmail: true, rawData: true }
                 });
+                const version = orderVersion(order);
+                if (isOlderOrder(version, existingOrder?.rawData)) return undefined;
+                const dateModified = version ?? new Date();
                 const persisted = await tx.wooOrder.upsert({
                     where: { accountId_wooId: { accountId, wooId: order.id } },
                     update: {
@@ -150,7 +154,7 @@ export async function processWebhookPayload(
                         billingEmail,
                         billingCountry,
                         wooCustomerId,
-                        dateModified: new Date(order.date_modified || new Date()),
+                        dateModified,
                         rawData: order
                     },
                     create: {
@@ -164,7 +168,7 @@ export async function processWebhookPayload(
                         billingCountry,
                         wooCustomerId,
                         dateCreated: new Date(order.date_created || new Date()),
-                        dateModified: new Date(order.date_modified || new Date()),
+                        dateModified,
                         rawData: order
                     }
                 });
@@ -181,6 +185,8 @@ export async function processWebhookPayload(
                 await queueContactProjection(tx, accountId, [contact.id]);
                 return existingOrder?.status || null;
             });
+            if (result === undefined) return;
+            previousStatus = result;
         } catch (error) {
             Logger.error('[Webhook] Failed to save order to DB', { accountId, orderId: body.id, error });
             // Do not acknowledge, index or emit lifecycle events for a rolled-back mutation.

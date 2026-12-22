@@ -185,15 +185,18 @@ function waitForImages(container: HTMLElement): Promise<void[]> {
     const IMAGE_TIMEOUT_MS = 5000;
     const images = container.querySelectorAll('img');
     return Promise.all(
-        Array.from(images).map((img) =>
-            img.complete
-                ? Promise.resolve()
-                : new Promise<void>((resolve) => {
-                      const timer = setTimeout(resolve, IMAGE_TIMEOUT_MS);
-                      img.onload = () => { clearTimeout(timer); resolve(); };
-                      img.onerror = () => { clearTimeout(timer); resolve(); };
-                  })
-        )
+        Array.from(images).map(async (img) => {
+            if (!img.complete) {
+                await new Promise<void>((resolve) => {
+                    const timer = setTimeout(resolve, IMAGE_TIMEOUT_MS);
+                    img.onload = () => { clearTimeout(timer); resolve(); };
+                    img.onerror = () => { clearTimeout(timer); resolve(); };
+                });
+            }
+            if (typeof img.decode === 'function') {
+                await img.decode().catch(() => undefined);
+            }
+        })
     );
 }
 

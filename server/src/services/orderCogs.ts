@@ -1,7 +1,7 @@
 /**
  * Order COGS Service
  *
- * Resolves per-line-item COGS for a single order.
+ * Resolves per-line-item COGS for order detail and batched profitability reports.
  * Resolves explicit variant overrides, falling back to the product only when
  * the override is absent, then adds miscellaneous costs.
  */
@@ -65,8 +65,12 @@ export async function getOrderCOGS(
     accountId: string,
     rawData: Record<string, unknown>
 ): Promise<OrderCOGSResult> {
-    if (!accountId?.trim()) throw new Error('Account ID required');
-    if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) throw new Error('Invalid order data');
+    return (await getOrdersCOGS(accountId, [rawData]))[0];
+}
+
+function parseOrder(value: unknown) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid order data');
+    const rawData = value as Record<string, unknown>;
     if (rawData.line_items !== undefined && !Array.isArray(rawData.line_items)) throw new Error('Invalid order line items');
     const lineItems = ((rawData.line_items ?? []) as unknown[]).map(value => {
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid order line item');
@@ -74,11 +78,18 @@ export async function getOrderCOGS(
         return { product_id: wooId(item.product_id), variation_id: wooId(item.variation_id), quantity: numeric(item.quantity ?? 0, 'quantity'), total: numeric(item.total ?? 0, 'line revenue'), name: typeof item.name === 'string' ? item.name : 'Unknown' };
     });
 
-    // 1. Collect IDs for batch DB lookup
+    return { rawData, lineItems };
+}
+
+/** Results follow input order. Catalog queries are shared across the whole batch. */
+export async function getOrdersCOGS(accountId: string, rawOrders: unknown[]): Promise<OrderCOGSResult[]> {
+    if (!accountId?.trim()) throw new Error('Account ID required');
+    if (!rawOrders.length) return [];
+    const orders = rawOrders.map(parseOrder);
     const productIds = new Set<number>();
     const variationIds = new Set<number>();
 
-    for (const item of lineItems) {
+    for (const { lineItems } of orders) for (const item of lineItems) {
         if (item.product_id) productIds.add(item.product_id);
         if (item.variation_id) variationIds.add(item.variation_id);
     }
@@ -87,7 +98,7 @@ export async function getOrderCOGS(
     const [products, variations] = await Promise.all([
         prisma.wooProduct.findMany({
             where: { accountId, wooId: { in: Array.from(productIds) } },
-            select: { wooId: true, cogs: true, miscCosts: true, name: true, sku: true }
+            select: { id: true, wooId: true, cogs: true, miscCosts: true, sku: true }
         }),
         prisma.productVariation.findMany({
             where: {
@@ -100,8 +111,50 @@ export async function getOrderCOGS(
 
     const productMap = new Map(products.map(p => [p.wooId, p]));
     const variationMap = new Map(variations.map(v => [`${v.product.wooId}:${v.wooId}`, v]));
+    const missing = products.filter(product => product.cogs == null);
+    const bomCosts = new Map<string, number>();
+    if (missing.length) {
+        const boms = await prisma.bOM.findMany({
+            where: {
+                product: { accountId }, productId: { in: missing.map(product => product.id) },
+                variationId: { in: [0, ...variationIds] }
+            },
+            select: {
+                productId: true, variationId: true,
+                items: {
+                    where: { isActive: true },
+                    select: {
+                        quantity: true, wasteFactor: true, supplierItem: { select: { cost: true } },
+                        childProduct: { select: { cogs: true } }, childVariation: { select: { cogs: true } },
+                        internalProduct: { select: { cogs: true } }
+                    }
+                }
+            }
+        });
+        for (const bom of boms) {
+            if (!bom.items.length) continue;
+            const cost = bom.items.reduce((sum, part) => {
+                const base = part.internalProduct?.cogs ?? part.childVariation?.cogs ?? part.childProduct?.cogs ?? part.supplierItem?.cost ?? 0;
+                return finite(sum + Number(base) * Number(part.quantity) * (1 + Number(part.wasteFactor)));
+            }, 0);
+            bomCosts.set(`${bom.productId}:${bom.variationId}`, cost);
+        }
+    }
 
-    // 3. Resolve COGS per line item
+    return orders.map(order => calculateOrder(order, (pid, vid) => {
+        const variation = variationMap.get(`${pid}:${vid}`);
+        const product = productMap.get(pid);
+        const source = variation?.cogs != null ? variation : product;
+        const base = source?.cogs ?? bomCosts.get(`${product?.id}:${vid}`) ?? bomCosts.get(`${product?.id}:0`) ?? 0;
+        const misc = Array.isArray(variation?.miscCosts) && variation.miscCosts.length ? variation.miscCosts : source?.miscCosts;
+        return { sku: variation?.sku || product?.sku || '', unitCOGS: finite(Number(base) + sumMiscCosts(misc)) };
+    }));
+}
+
+function calculateOrder(
+    { rawData, lineItems }: ReturnType<typeof parseOrder>,
+    resolve: (pid: number, vid: number) => { sku: string; unitCOGS: number }
+): OrderCOGSResult {
     let totalCOGS = 0;
     let totalRevenue = 0;
     const items: COGSLineItem[] = [];
@@ -112,14 +165,7 @@ export async function getOrderCOGS(
         const quantity: number = item.quantity || 0;
         const revenue = item.total;
 
-        const variation = variationMap.get(`${pid}:${vid}`);
-        const product = productMap.get(pid);
-        // Zero is an explicit override. Only missing variation costs inherit the parent.
-        const source = variation?.cogs != null ? variation : product;
-        let unitCOGS = source?.cogs == null ? 0 : finite(Number(source.cogs));
-        const sku = variation?.sku || product?.sku || '';
-        const miscCostsSource = variation && Array.isArray(variation.miscCosts) && variation.miscCosts.length ? variation.miscCosts : source?.miscCosts;
-        unitCOGS = finite(unitCOGS + sumMiscCosts(miscCostsSource));
+        const { sku, unitCOGS } = resolve(pid, vid);
 
         const lineCOGS = finite(unitCOGS * quantity);
         totalCOGS = finite(totalCOGS + lineCOGS);

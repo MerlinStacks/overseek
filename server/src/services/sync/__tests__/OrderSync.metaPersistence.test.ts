@@ -347,6 +347,46 @@ describe('OrderSync meta persistence', () => {
         expect(esClient.bulk).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { total: 2, totalPages: 1 },
+        { total: 0, totalPages: 0 },
+        { total: NaN, totalPages: NaN }
+    ])('blocks reconciliation on incomplete full scan $total/$totalPages', async headers => {
+        mockWoo.getOrders = vi.fn().mockResolvedValue({ data: [incoming], ...headers });
+        await expect((new OrderSync() as any).sync(mockWoo, accountId, false)).rejects.toThrow('Order sync incomplete');
+        expect(prisma.wooOrder.count).not.toHaveBeenCalled();
+        expect(esClient.bulk).not.toHaveBeenCalled();
+    });
+    it('identifies stripped headers and a changing page count without sweeping', async () => {
+        mockWoo.getOrders = vi.fn()
+            .mockResolvedValueOnce({ data: [], total: NaN, totalPages: NaN })
+            .mockResolvedValueOnce({ data: [incoming], total: 2, totalPages: 2 })
+            .mockResolvedValueOnce({ data: [], total: 3, totalPages: 3 });
+        await expect((new OrderSync() as any).sync(mockWoo, accountId, false))
+            .rejects.toThrow(/page 1.*X-WP-Total.*X-WP-TotalPages.*proxy/i);
+        await expect((new OrderSync() as any).sync(mockWoo, accountId, false))
+            .rejects.toThrow(/page 2.*2 orders.*2 pages.*3 orders.*3 pages/);
+        expect(prisma.wooOrder.count).not.toHaveBeenCalled();
+        expect(esClient.bulk).not.toHaveBeenCalled();
+    });
+    it('detects duplicate IDs across pages even when row counts match', async () => {
+        mockWoo.getOrders = vi.fn().mockResolvedValue({ data: [incoming], total: 2, totalPages: 2 });
+        await expect((new OrderSync() as any).sync(mockWoo, accountId, false)).rejects.toThrow('duplicate order');
+        expect(prisma.wooOrder.count).not.toHaveBeenCalled();
+        expect(esClient.bulk).not.toHaveBeenCalled();
+    });
+    it('keeps a newer webhook version seen without replaying the stale sync payload', async () => {
+        mockWoo.getOrders = vi.fn().mockResolvedValue({ data: [{ ...incoming, date_modified_gmt: '2026-05-01T10:00:00' }], total: 1, totalPages: 1 });
+        (prisma.wooOrder.findMany as any).mockResolvedValueOnce([{ wooId: incoming.id, status: 'completed',
+            rawData: { date_modified_gmt: '2026-05-01T11:00:00Z' } }]);
+        await (new OrderSync() as any).sync(mockWoo, accountId, false);
+        expect(prisma.wooOrder.updateMany).toHaveBeenCalledWith({ where: { accountId, wooId: incoming.id }, data: { updatedAt: expect.any(Date) } });
+        expect(prisma.wooOrder.upsert).not.toHaveBeenCalled();
+        expect(IndexingService.bulkIndexOrders).not.toHaveBeenCalled();
+        expect(EventBus.emit).not.toHaveBeenCalled();
+        expect(campaignTrackingService.trackOrderPurchase).not.toHaveBeenCalled();
+    });
+
     it('uses actual deleted associations and never deletes unselected stale orders', async () => {
         const stale = { id: 'stale-1', wooId: 99, wooCustomerId: null, billingEmail: 'deleted@example.com' };
         mockWoo.getOrders = vi.fn().mockResolvedValue({ data: [incoming], totalPages: 1, total: 1 });

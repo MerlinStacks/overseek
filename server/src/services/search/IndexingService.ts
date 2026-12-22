@@ -5,70 +5,37 @@ import { normalizeOrderStatus } from '../../constants/orderStatus';
 export class IndexingService {
 
     private static readonly PRODUCT_DOCUMENT_VERSION = 3;
+    private static mappingsReady = false;
 
-    private static async createIndexIfNotExists(indexName: string, mapping: any) {
-        try {
-            const exists = await esClient.indices.exists({ index: indexName });
-            if (!exists) {
-                try {
-                    await esClient.indices.create({
-                        index: indexName,
-                        settings: (mapping as any).settings || {},
-                        mappings: { properties: (mapping as any).properties || mapping }
-                    });
-                    Logger.info(`Elasticsearch index '${indexName}' created.`);
-                } catch (createError: any) {
-                    // Race condition: another process created the index between our exists check and create call
-                    if (createError.meta?.body?.error?.type === 'resource_already_exists_exception') {
-                        Logger.info(`Index '${indexName}' was created by another process, skipping.`);
-                    } else {
-                        throw createError;
-                    }
-                }
-            } else {
-                try {
-                    // Update settings for existing index
-                    if ((mapping as any).settings) {
-                        await esClient.indices.putSettings({
-                            index: indexName,
-                            settings: (mapping as any).settings
-                        });
-                    }
-                    // Update mapping for existing index (merge new fields)
-                    await esClient.indices.putMapping({
-                        index: indexName,
-                        properties: (mapping as any).properties || mapping
-                    });
-                    Logger.info(`Updated mapping for existing index '${indexName}'`);
-                } catch (mappingError: any) {
-                    // If mapping update fails due to type conflict, recreate the index
-                    if (mappingError.message?.includes('cannot be changed from type') ||
-                        mappingError.meta?.body?.error?.type === 'illegal_argument_exception') {
+    static get indicesReady() {
+        return this.mappingsReady;
+    }
 
-                        Logger.warn(`Mapping conflict detected for index '${indexName}'. Recreating index...`, { error: mappingError.message });
-
-                        await esClient.indices.delete({ index: indexName });
-                        await esClient.indices.create({
-                            index: indexName,
-                            settings: (mapping as any).settings || {},
-                            mappings: { properties: (mapping as any).properties || mapping }
-                        });
-                        Logger.info(`Recreated index '${indexName}' with new mapping.`);
-                    } else {
-                        throw mappingError;
-                    }
-                }
+    private static async ensureIndex(index: string, { settings, properties }: any) {
+        const options = { maxRetries: 0, requestTimeout: 10000 };
+        if (!await esClient.indices.exists({ index }, options)) {
+            try {
+                await esClient.indices.create({ index, settings, mappings: { properties } }, options);
+                return;
+            } catch (error: any) {
+                // Another instance may have created it; verify its mapping below.
+                if (error.meta?.body?.error?.type !== 'resource_already_exists_exception') throw error;
             }
-        } catch (error: any) {
-            Logger.error(`Failed to create/update index ${indexName}`, { error: error.message });
         }
+        // Mapping conflicts require an explicit migration. Never drop a shared index.
+        await esClient.indices.putMapping({ index, properties }, options);
+        await esClient.indices.putSettings({ index, settings }, options);
     }
 
     static async initializeIndices() {
+        this.mappingsReady = false;
         Logger.info('Initializing Elasticsearch indices...');
+        if (!await isElasticsearchAvailable()) throw new Error('Elasticsearch unavailable');
+        const jobs = new Map<string, Promise<void>>();
+        const prepare = (index: string, mapping: any) => jobs.set(index, this.ensureIndex(index, mapping));
 
         // 1. Customers
-        await this.createIndexIfNotExists('customers', {
+        prepare('customers', {
             settings: {
                 max_result_window: 50000
             },
@@ -85,7 +52,7 @@ export class IndexingService {
         });
 
         // 2. Products
-        await this.createIndexIfNotExists('products', {
+        prepare('products', {
             settings: {
                 max_result_window: 50000
             },
@@ -93,6 +60,7 @@ export class IndexingService {
                 accountId: { type: 'keyword' },
                 id: { type: 'keyword' },
                 wooId: { type: 'integer' },
+                projectionVersion: { type: 'integer' },
                 name: { type: 'text' },
                 nameSort: { type: 'keyword' },
                 sku: { type: 'keyword' },
@@ -112,13 +80,14 @@ export class IndexingService {
         });
 
         // 3. Orders
-        await this.createIndexIfNotExists('orders', {
+        prepare('orders', {
             settings: {
                 max_result_window: 50000
             },
             properties: {
                 accountId: { type: 'keyword' },
                 id: { type: 'keyword' },
+                number: { type: 'keyword' },
                 status: { type: 'keyword' },
                 total: { type: 'float' },
                 total_tax: { type: 'float' },
@@ -148,7 +117,7 @@ export class IndexingService {
         });
 
         // 4. Ad Spend
-        await this.createIndexIfNotExists('ad_spend', {
+        prepare('ad_spend', {
             settings: {
                 max_result_window: 50000
             },
@@ -165,7 +134,7 @@ export class IndexingService {
         });
 
         // 5. Reviews
-        await this.createIndexIfNotExists('reviews', {
+        prepare('reviews', {
             settings: {
                 max_result_window: 50000
             },
@@ -182,6 +151,15 @@ export class IndexingService {
             }
         });
 
+        const names = [...jobs.keys()];
+        const outcomes = await Promise.allSettled(jobs.values());
+        const failed = outcomes.flatMap((outcome, i) => {
+            if (outcome.status === 'fulfilled') return [];
+            Logger.error(`Failed to initialize index ${names[i]}`, { error: outcome.reason?.message });
+            return [names[i]];
+        });
+        if (failed.length) throw new Error(`Failed to initialize Elasticsearch indices: ${failed.join(', ')}`);
+        this.mappingsReady = true;
         Logger.info('Elasticsearch indices initialization complete.');
     }
 
@@ -224,6 +202,7 @@ export class IndexingService {
             document: {
                 accountId,
                 id: product.id,
+                projectionVersion: this.PRODUCT_DOCUMENT_VERSION,
                 wooId: externalId,
                 name: product.name,
                 nameSort: product.name?.toLowerCase() || '',
@@ -259,6 +238,7 @@ export class IndexingService {
             document: {
                 accountId,
                 id: order.id,
+                number: order.number ?? order.id,
                 status: normalizeOrderStatus(order.status),
                 total: parseFloat(order.total),
                 total_tax: parseFloat(order.total_tax || '0'),
@@ -358,6 +338,7 @@ export class IndexingService {
                 {
                     accountId,
                     id: order.id,
+                    number: order.number ?? order.id,
                     status: normalizeOrderStatus(order.status),
                     total: parseFloat(order.total),
                     total_tax: parseFloat(order.total_tax || '0'),
@@ -428,7 +409,7 @@ export class IndexingService {
     /**
      * Bulk index products in a single ES request.
      */
-    static async bulkIndexProducts(accountId: string, products: any[]) {
+    static async bulkIndexProducts(accountId: string, products: any[], refresh: false | 'wait_for' = 'wait_for') {
         for (const product of products) {
             if (product.status === 'trash' || product.rawData?.status === 'trash') {
                 await this.deleteProduct(accountId, product.wooId ?? product.id);
@@ -436,7 +417,7 @@ export class IndexingService {
         }
         products = products.filter(product => product.status !== 'trash' && product.rawData?.status !== 'trash');
         if (!products.length) return;
-        if (!await isElasticsearchAvailable()) return;
+        if (!await isElasticsearchAvailable()) throw new Error('Elasticsearch unavailable during product indexing');
 
         const operations = products.flatMap(product => {
             const rawData = product.rawData || product;
@@ -446,6 +427,7 @@ export class IndexingService {
                 {
                     accountId,
                     id: product.id,
+                    projectionVersion: this.PRODUCT_DOCUMENT_VERSION,
                     wooId: externalId,
                     name: product.name,
                     nameSort: product.name?.toLowerCase() || '',
@@ -473,7 +455,7 @@ export class IndexingService {
             ];
         });
 
-        const result = await esClient.bulk({ operations, refresh: 'wait_for' });
+        const result = await esClient.bulk({ operations, refresh });
         if (result.errors) {
             const failed = result.items.filter((item: any) => item.index?.error);
             Logger.warn(`Bulk index products: ${failed.length}/${products.length} failed`, { accountId });
@@ -490,33 +472,41 @@ export class IndexingService {
     static async rebuildProductsForAccount(accountId: string): Promise<number> {
         const { prisma } = await import('../../utils/prisma');
 
-        await esClient.deleteByQuery({
-            index: 'products',
-            query: { term: { accountId } },
-            refresh: true,
-            conflicts: 'proceed'
-        });
-
         const batchSize = 200;
         let cursor: string | undefined;
         let indexed = 0;
 
         while (true) {
             const products = await prisma.wooProduct.findMany({
-                where: { accountId },
+                where: { accountId, ...(cursor ? { id: { gt: cursor } } : {}) },
                 include: { variations: true },
                 orderBy: { id: 'asc' },
                 take: batchSize,
-                ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {})
             });
 
             if (products.length === 0) break;
-            await this.bulkIndexProducts(accountId, products);
+            await this.bulkIndexProducts(accountId, products, false);
             indexed += products.length;
             cursor = products[products.length - 1].id;
             if (products.length < batchSize) break;
         }
 
+        // Publish replacement documents before pruning legacy IDs. Concurrent
+        // current-version writes must also survive this account's cleanup.
+        const refreshed = await esClient.indices.refresh({ index: 'products' });
+        if (refreshed._shards.failed) throw new Error('Product projection refresh incomplete');
+        const cleanup = await esClient.deleteByQuery({
+            index: 'products',
+            query: { bool: {
+                filter: [{ term: { accountId } }],
+                must_not: [{ range: { projectionVersion: { gte: this.PRODUCT_DOCUMENT_VERSION } } }]
+            } },
+            refresh: true,
+            conflicts: 'proceed'
+        });
+        if (cleanup.timed_out || cleanup.failures?.length || cleanup.version_conflicts) {
+            throw new Error('Product projection cleanup incomplete');
+        }
         return indexed;
     }
 

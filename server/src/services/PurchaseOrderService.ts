@@ -4,7 +4,15 @@ import { Logger } from '../utils/logger';
 import { BOMConsumptionService } from './BOMConsumptionService';
 import { dirtyInboundProductIds, lockDeliveryAccount } from './deliveryEstimates/intents';
 import { purchaseOrderDate } from './deliveryEstimates/sourceDate';
-import { guardedReceiptMode, guardReceiptStatusEdit, recordGuardedReceipt } from './deliveryEstimates/receipts';
+import { GuardedReceiptError, guardedReceiptMode, guardReceiptStatusEdit, recordGuardedReceipt } from './deliveryEstimates/receipts';
+import { z } from 'zod';
+
+const legacyMovements = z.array(z.object({
+    itemId: z.string(), productId: z.string(), productWooId: z.number().int(),
+    variationWooId: z.number().int().nullable(), variationId: z.string().nullable(),
+    quantity: z.number().int().positive(), stock: z.number().int()
+}));
+const legacyReviewMessage = 'Cannot verify original stock movements. Use legacy purchase order reversal review.';
 
 const VALID_PO_STATUSES = new Set(['DRAFT', 'ORDERED', 'RECEIVED', 'CANCELLED']);
 
@@ -417,7 +425,7 @@ export class PurchaseOrderService {
 
             const errors: string[] = [];
             const updatedProductIds: string[] = [];
-            const syncTargets: Array<{ productWooId: number; variationWooId?: number; stock: number }> = [];
+            const syncTargets: z.infer<typeof legacyMovements> = [];
             let updated = 0;
             const variationWooIds = po.items
                 .filter(i => i.variationWooId != null && i.product != null)
@@ -461,7 +469,8 @@ export class PurchaseOrderService {
                     `;
                     if (!rows[0]) throw new Error(`Variation ${item.variationWooId} disappeared during stock receive`);
                     newStock = rows[0].stock_quantity;
-                    syncTargets.push({ productWooId: product.wooId, variationWooId: item.variationWooId, stock: newStock });
+                    syncTargets.push({ itemId: item.id, productId: product.id, productWooId: product.wooId,
+                        variationWooId: item.variationWooId, variationId: variation.id, quantity: item.quantity, stock: newStock });
                 } else {
                     const productRaw = product.rawData as any;
                     const isVariable = productRaw?.type?.includes('variable') || productRaw?.variations?.length > 0;
@@ -480,7 +489,8 @@ export class PurchaseOrderService {
                     `;
                     if (!rows[0]) throw new Error(`Product ${product.id} disappeared during stock receive`);
                     newStock = rows[0].stock_quantity;
-                    syncTargets.push({ productWooId: product.wooId, stock: newStock });
+                    syncTargets.push({ itemId: item.id, productId: product.id, productWooId: product.wooId,
+                        variationWooId: null, variationId: null, quantity: item.quantity, stock: newStock });
                 }
 
                 updated++;
@@ -515,7 +525,11 @@ export class PurchaseOrderService {
             await tx.purchaseOrder.update({ where: { id: poId }, data: { status: 'RECEIVED' } });
             await dirtyInboundProductIds(tx, accountId, po.items.map(item => item.productId));
             await tx.receiptAccount.upsert({ where: { accountId }, create: { accountId }, update: {} });
-            const legacyWork = syncTargets.length ? await tx.receiptLegacyWork.create({ data: { accountId, purchaseOrderId: poId, targets: syncTargets } }) : null;
+            // An empty receipt is proof that no stock moved, not missing history.
+            const legacyWork = await tx.receiptLegacyWork.create({ data: {
+                accountId, purchaseOrderId: poId, sourceType: 'po_receipt_v1', targets: syncTargets,
+                ...(!syncTargets.length && { state: 'drained', resolvedAt: new Date() })
+            } });
             return { skipped: false as const, updated, errors, updatedProductIds, syncTargets, legacyWorkId: legacyWork?.id };
         });
 
@@ -642,6 +656,17 @@ export class PurchaseOrderService {
                 };
             }
 
+            const receipt = await tx.receiptLegacyWork.findFirst({
+                where: { accountId, purchaseOrderId: poId },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                select: { sourceType: true, targets: true }
+            });
+            const proof = legacyMovements.safeParse(receipt?.targets);
+            if (receipt?.sourceType !== 'po_receipt_v1' || !proof.success ||
+                new Set(proof.data.map(row => row.itemId)).size !== proof.data.length) {
+                throw new GuardedReceiptError(legacyReviewMessage);
+            }
+
             const errors: string[] = [];
             const updatedProductIds: string[] = [];
             const syncTargets: Array<{ productWooId: number; variationWooId?: number; stock: number }> = [];
@@ -656,18 +681,19 @@ export class PurchaseOrderService {
                 : [];
             const variationMap = new Map(variationRows.map(v => [`${v.productId}:${v.wooId}`, v]));
 
-            for (const item of po.items) {
-                if (!item.productId || !item.product) continue;
+            const lines = new Map(po.items.map(item => [item.id, item]));
+            for (const movement of proof.data) {
+                const item = lines.get(movement.itemId);
+                if (!item?.product || item.product.accountId !== accountId || item.product.id !== movement.productId ||
+                    item.product.wooId !== movement.productWooId || item.variationWooId !== movement.variationWooId ||
+                    item.quantity !== movement.quantity) throw new GuardedReceiptError(legacyReviewMessage);
                 const product = item.product;
-                if (product.boms?.some(bom => bom.items.length > 0)) continue;
+                if (product.boms?.some(bom => bom.items.length > 0)) throw new GuardedReceiptError(legacyReviewMessage);
 
                 let newStock: number;
                 if (item.variationWooId != null) {
                     const variation = variationMap.get(`${product.id}:${item.variationWooId}`);
-                    if (!variation) {
-                        errors.push(`${item.name}: Variation ${item.variationWooId} not found locally — sync products first`);
-                        continue;
-                    }
+                    if (!variation || variation.id !== movement.variationId) throw new GuardedReceiptError(legacyReviewMessage);
                     const rows = await tx.$queryRaw<Array<{ stock_quantity: number }>>`
                         UPDATE "ProductVariation"
                         SET "stockQuantity" = COALESCE("stockQuantity", 0) - ${item.quantity},
@@ -682,10 +708,7 @@ export class PurchaseOrderService {
                 } else {
                     const productRaw = product.rawData as any;
                     const isVariable = productRaw?.type?.includes('variable') || productRaw?.variations?.length > 0;
-                    if (isVariable) {
-                        errors.push(`${product.name}: Cannot reverse stock on variable parent — specify a variation`);
-                        continue;
-                    }
+                    if (isVariable) throw new GuardedReceiptError(legacyReviewMessage);
                     const rows = await tx.$queryRaw<Array<{ stock_quantity: number }>>`
                         UPDATE "WooProduct"
                         SET "stockQuantity" = COALESCE("stockQuantity", 0) - ${item.quantity},
