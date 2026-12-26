@@ -20,6 +20,33 @@ describe('runtime-safe display and advisory helpers', () => {
         expect(lintOutboundMessage('A GUARANTEED\n\t refund').some(issue => issue.code === 'forbidden_guaranteed_refund')).toBe(true);
         expect(lintOutboundMessage('Ｓｈｕｔ　ｕｐ').some(issue => issue.code === 'tone_shut_up')).toBe(true);
     });
+    it.each([
+        'I cannot offer a guaranteed refund.',
+        "We can't promise you a guaranteed refund.",
+        'Your refund is not guaranteed.',
+        'This is not a guaranteed refund.',
+        'There is no guaranteed refund.',
+        'We cannot promise that your refund is guaranteed.',
+        'I cannot guarantee a refund.'
+    ])('does not flag a clear refusal as a refund promise: %s', message => {
+        expect(lintOutboundMessage(message)).toEqual([]);
+    });
+    it.each([
+        'You have a guaranteed refund.',
+        'Your refund is 100% guaranteed.',
+        'Your refund is guaranteed.',
+        'I cannot access that account, but you have a guaranteed refund.',
+        'I cannot offer a guaranteed refund. Your refund is 100% guaranteed.',
+        'We cannot offer a guaranteed refund, but you have a guaranteed refund.',
+        'Your REFUND is １００％ guaran\u200Bteed.'
+    ])('flags a refund promise once, including after a refusal: %s', message => {
+        expect(lintOutboundMessage(message).filter(issue => issue.code === 'forbidden_guaranteed_refund'))
+            .toEqual([expect.objectContaining({ severity: 'block' })]);
+    });
+    it('keeps other phrase checks independent from refund refusals', () => {
+        expect(lintOutboundMessage('I cannot offer a guaranteed refund or free money.').map(issue => issue.code))
+            .toEqual(['forbidden_free_money']);
+    });
     it('scores visible content, valid numeric price and URL path rather than attributes/host/query', () => {
         const result = calculateSeoScore({ name: 'Product name', description: '<div title="gold '.repeat(30) + '">short</div>', permalink: 'https://gold.test/item?q=gold', images: [null], price: 'free' }, 'gold');
         for (const name of ['Product Description', 'Keyword in Description', 'Keyword in URL', 'Images', 'Price']) expect(result.tests.find(test => test.test === name)?.passed).toBe(false);

@@ -7,11 +7,24 @@ export interface OutboundSafetyIssue {
 }
 
 const FORBIDDEN_PHRASES = [
-    'guaranteed refund',
     'chargeback us',
     'free money',
     'lawsuit'
 ];
+
+// Check each occurrence separately so one refusal cannot excuse a later promise.
+function promisesRefund(text: string): boolean {
+    const promise = /(?<![\p{L}\p{N}_])(?:guaranteed refund|refund is (?:100% )?guaranteed)(?![\p{L}\p{N}_])/gu;
+    const declinedOffer = /\b(?:no|not a|(?:cannot|can not|can['’]t|do not|don['’]t|won['’]t|will not) (?:offer|promise|provide|give)(?: you)?(?: a)?) $/u;
+    const declinedGuarantee = /\b(?:cannot|can not|can['’]t|won['’]t|will not) (?:promise|say|confirm)(?: that)? (?:a|your|the) $/u;
+    for (const match of text.matchAll(promise)) {
+        // Both refusal patterns are short and must end immediately before this occurrence.
+        const prefix = text.slice(Math.max(0, match.index - 48), match.index);
+        const refusal = match[0] === 'guaranteed refund' ? declinedOffer : declinedGuarantee;
+        if (!refusal.test(prefix)) return true;
+    }
+    return false;
+}
 
 const TOXIC_WORDS = ['idiot', 'stupid', 'shut up', 'dumb'];
 
@@ -49,6 +62,14 @@ export function lintOutboundMessage(content: string): OutboundSafetyIssue[] {
             code: 'pii_card',
             severity: 'block',
             message: 'Potential card number detected. Remove payment card details before sending.'
+        });
+    }
+
+    if (promisesRefund(normalized)) {
+        issues.push({
+            code: 'forbidden_guaranteed_refund',
+            severity: 'block',
+            message: 'Avoid promising a guaranteed refund. Explain the refund review process instead.'
         });
     }
 
